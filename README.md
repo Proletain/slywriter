@@ -35,6 +35,6 @@ chapters/  notes/  inspiration/  memory/chart.md  worldbook/  prompts/  scene/  
 
 ## Credits
 
-- **Author** — 徐智成 ([@Proletain](https://github.com/Proletain))
+- **Author** — 大熊猫丫丫([@Proletain](https://github.com/Proletain))
 - **Pair-programming** — Cursor Composer
 - **Design docs, UI audit & review** — DeepSeek Harness agent (`deepseek-flash`)
