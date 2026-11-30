@@ -1,0 +1,346 @@
+import AppKit
+import SwiftUI
+
+/// Lets app-level Undo/Redo menu commands reach the chapter editor's history even when
+/// keyboard focus is in the cowriter pane.
+final class EditorUndoRegistry {
+    static let shared = EditorUndoRegistry()
+    weak var manager: UndoManager?
+
+    /// Cmd-Z. If another editable text view (steering box, notes editor) has focus, let it handle
+    /// its own undo; otherwise undo the manuscript, including cowriter insertions.
+    func undo() {
+        if let other = otherFocusedEditableTextView() {
+            other.undoManager?.undo()
+        } else {
+            manager?.undo()
+        }
+    }
+
+    func redo() {
+        if let other = otherFocusedEditableTextView() {
+            other.undoManager?.redo()
+        } else {
+            manager?.redo()
+        }
+    }
+
+    private func otherFocusedEditableTextView() -> NSTextView? {
+        guard let tv = NSApp.keyWindow?.firstResponder as? NSTextView,
+              tv.isEditable, tv.undoManager !== manager else { return nil }
+        return tv
+    }
+}
+
+struct ChapterTextView: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var pendingCursorOffset: Int?
+    var fontSize: Double = 15
+    var undoableEditSerial: Int = 0
+    var onSelectionChange: (Int, NSRange?) -> Void
+
+    static func makeEditorScrollView(fontSize: Double) -> (NSScrollView, NSTextView) {
+        // AppKit's own factory wires min/max size, resizing masks and the text container
+        // so the text view always fills the clip view (clicks anywhere focus it).
+        let scroll = NSTextView.scrollableTextView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .textBackgroundColor
+        scroll.borderType = .noBorder
+        let tv = scroll.documentView as! NSTextView
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isRichText = false
+        tv.allowsUndo = true
+        tv.importsGraphics = false
+        tv.usesFindBar = true
+        tv.isIncrementalSearchingEnabled = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        let resolvedFont = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: .regular)
+        tv.font = resolvedFont
+        tv.textColor = .textColor
+        tv.backgroundColor = .textBackgroundColor
+        tv.insertionPointColor = .textColor
+        tv.textContainerInset = NSSize(width: 24, height: 20)
+
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 5
+        style.paragraphSpacing = 8
+        tv.defaultParagraphStyle = style
+        tv.typingAttributes = [
+            .font: resolvedFont,
+            .foregroundColor: NSColor.textColor,
+            .paragraphStyle: style
+        ]
+        return (scroll, tv)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let (scroll, tv) = Self.makeEditorScrollView(fontSize: fontSize)
+        tv.delegate = context.coordinator
+        tv.string = text
+        context.coordinator.view = tv
+        context.coordinator.lastFontSize = fontSize
+        DispatchQueue.main.async {
+            scroll.window?.makeFirstResponder(tv)
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let tv = scroll.documentView as? NSTextView else { return }
+        context.coordinator.onSelectionChange = onSelectionChange
+
+        if context.coordinator.lastFontSize != fontSize {
+            context.coordinator.lastFontSize = fontSize
+            let resolvedFont = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: .regular)
+            tv.font = resolvedFont
+            var attrs = tv.typingAttributes
+            attrs[.font] = resolvedFont
+            tv.typingAttributes = attrs
+        }
+
+        let serialChanged = undoableEditSerial != context.coordinator.lastUndoableSerial
+        context.coordinator.lastUndoableSerial = undoableEditSerial
+
+        if tv.string != text {
+            let force = pendingCursorOffset != nil || serialChanged
+            if tv.window?.firstResponder === tv,
+               !context.coordinator.isProgrammaticUpdate,
+               !force {
+                // While the user types, NSTextView is source of truth (avoids eating keystrokes).
+                return
+            }
+            context.coordinator.isProgrammaticUpdate = true
+            if serialChanged {
+                // Cowriter insert/replace: go through NSTextView's edit path so ⌘Z / ⇧⌘Z cover it.
+                Self.applyUndoableChange(to: tv, newText: text, actionName: "Cowriter Edit")
+                // Send keyboard focus (and so ⌘Z) back to the manuscript.
+                tv.window?.makeFirstResponder(tv)
+            } else {
+                // Chapter/file switch or external reload: a different document, so old undo
+                // steps must not apply to it.
+                tv.undoManager?.removeAllActions()
+                tv.string = text
+            }
+            let savedSelection = tv.selectedRange()
+            let len = (text as NSString).length
+            if let target = pendingCursorOffset {
+                let clamped = max(0, min(target, len))
+                tv.setSelectedRange(NSRange(location: clamped, length: 0))
+                tv.scrollRangeToVisible(NSRange(location: clamped, length: 0))
+            } else {
+                let loc = max(0, min(savedSelection.location, len))
+                let rem = max(0, len - loc)
+                tv.setSelectedRange(NSRange(location: loc, length: min(savedSelection.length, rem)))
+            }
+            context.coordinator.isProgrammaticUpdate = false
+        } else if let target = pendingCursorOffset {
+            context.coordinator.isProgrammaticUpdate = true
+            let len = (tv.string as NSString).length
+            let clamped = max(0, min(target, len))
+            tv.setSelectedRange(NSRange(location: clamped, length: 0))
+            tv.scrollRangeToVisible(NSRange(location: clamped, length: 0))
+            context.coordinator.isProgrammaticUpdate = false
+        }
+
+        if pendingCursorOffset != nil {
+            DispatchQueue.main.async {
+                pendingCursorOffset = nil
+            }
+        }
+    }
+
+    /// Applies `newText` as one undoable edit (minimal diff) via the text view's standard
+    /// shouldChangeText → textStorage edit → didChangeText sequence.
+    static func applyUndoableChange(to tv: NSTextView, newText: String, actionName: String) {
+        let edit = TextDiff.minimalEdit(from: tv.string, to: newText)
+        guard tv.shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
+        tv.textStorage?.beginEditing()
+        tv.textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
+        tv.textStorage?.endEditing()
+        tv.didChangeText()
+        tv.undoManager?.setActionName(actionName)
+    }
+
+    func makeCoordinator() -> Coord {
+        Coord(onSelectionChange: onSelectionChange, text: $text)
+    }
+
+    final class Coord: NSObject, NSTextViewDelegate {
+        weak var view: NSTextView?
+        var onSelectionChange: (Int, NSRange?) -> Void
+        @Binding var text: String
+        var isProgrammaticUpdate = false
+        var lastFontSize: Double = 15
+        var lastUndoableSerial = 0
+        /// Dedicated to the chapter editor, so other text views (draft card, steering box)
+        /// never share or clear its history.
+        let editorUndoManager = UndoManager()
+        private var undoObservers: [NSObjectProtocol] = []
+
+        init(onSelectionChange: @escaping (Int, NSRange?) -> Void, text: Binding<String>) {
+            self.onSelectionChange = onSelectionChange
+            _text = text
+            super.init()
+            EditorUndoRegistry.shared.manager = editorUndoManager
+            let nc = NotificationCenter.default
+            for name in [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                undoObservers.append(nc.addObserver(forName: name, object: editorUndoManager, queue: .main) { [weak self] _ in
+                    self?.syncTextFromView()
+                })
+            }
+        }
+
+        deinit {
+            undoObservers.forEach(NotificationCenter.default.removeObserver)
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { editorUndoManager }
+
+        /// Undo/redo change the text view directly; make sure the model follows.
+        func syncTextFromView() {
+            guard let tv = view, text != tv.string else { return }
+            text = tv.string
+        }
+
+        func textDidChange(_ n: Notification) {
+            guard !isProgrammaticUpdate, let tv = n.object as? NSTextView else { return }
+            let updated = tv.string
+            if text != updated {
+                text = updated
+            }
+        }
+
+        func textViewDidChangeSelection(_ n: Notification) {
+            guard !isProgrammaticUpdate, let tv = n.object as? NSTextView else { return }
+            emitSelection(tv)
+        }
+
+        private func emitSelection(_ tv: NSTextView) {
+            let r = tv.selectedRange()
+            let nsLen = (tv.string as NSString).length
+            let loc = max(0, min(r.location, nsLen))
+            let len = max(0, min(r.length, nsLen - loc))
+            let clamped = NSRange(location: loc, length: len)
+            onSelectionChange(loc, len > 0 ? clamped : nil)
+        }
+    }
+}
+
+enum DraftDestination {
+    case insertAtCursor
+    case replaceSelection
+    case insertAfterSelection
+    case notes
+    case inspiration
+}
+
+struct DraftTextView: NSViewRepresentable {
+    let text: String
+    let action: CoworkerAction
+    var onSelectionTextChange: (String) -> Void
+    var onPick: (String, DraftDestination) -> Void
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .controlBackgroundColor
+
+        let tv = NSTextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
+        tv.textColor = .textColor
+        tv.backgroundColor = .controlBackgroundColor
+        tv.textContainerInset = NSSize(width: 10, height: 10)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.delegate = context.coordinator
+        tv.string = text
+        scroll.documentView = tv
+
+        context.coordinator.view = tv
+        context.coordinator.onPick = onPick
+        context.coordinator.onSelectionTextChange = onSelectionTextChange
+        tv.menu = buildMenu(for: action, target: context.coordinator)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let tv = scroll.documentView as? NSTextView else { return }
+        context.coordinator.onPick = onPick
+        context.coordinator.onSelectionTextChange = onSelectionTextChange
+        if context.coordinator.lastAction != action {
+            context.coordinator.lastAction = action
+            tv.menu = buildMenu(for: action, target: context.coordinator)
+        }
+        if tv.string != text {
+            tv.string = text
+            onSelectionTextChange("")
+        }
+    }
+
+    func makeCoordinator() -> Coord { Coord(lastAction: action) }
+
+    private func buildMenu(for action: CoworkerAction, target: Coord) -> NSMenu {
+        let menu = NSMenu()
+        let items: [(String, Selector)]
+        switch action {
+        case .continueProse:
+            items = [
+                ("Insert Selection at Cursor", #selector(Coord.insertAtCursor)),
+                ("Selection → Notes", #selector(Coord.notes)),
+                ("Selection → Inspiration", #selector(Coord.inspire))
+            ]
+        case .suggestOnSelection:
+            items = [
+                ("Replace Chapter Selection", #selector(Coord.replaceSelection)),
+                ("Insert After Selection", #selector(Coord.insertAfterSelection)),
+                ("Selection → Notes", #selector(Coord.notes))
+            ]
+        }
+        for (title, sel) in items {
+            let item = menu.addItem(withTitle: title, action: sel, keyEquivalent: "")
+            item.target = target
+        }
+        return menu
+    }
+
+    final class Coord: NSObject, NSTextViewDelegate {
+        weak var view: NSTextView?
+        var lastAction: CoworkerAction
+        var onPick: ((String, DraftDestination) -> Void)?
+        var onSelectionTextChange: ((String) -> Void)?
+
+        init(lastAction: CoworkerAction) {
+            self.lastAction = lastAction
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            onSelectionTextChange?(sel())
+        }
+
+        private func sel() -> String {
+            guard let tv = view else { return "" }
+            let r = tv.selectedRange()
+            let ns = tv.string as NSString
+            guard r.location != NSNotFound, r.length > 0, r.location + r.length <= ns.length else {
+                return ""
+            }
+            return ns.substring(with: r)
+        }
+
+        @objc func insertAtCursor() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .insertAtCursor) }
+        @objc func replaceSelection() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .replaceSelection) }
+        @objc func insertAfterSelection() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .insertAfterSelection) }
+        @objc func notes() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .notes) }
+        @objc func inspire() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .inspiration) }
+    }
+}
