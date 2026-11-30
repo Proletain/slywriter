@@ -60,26 +60,7 @@ struct EditorWorkspaceView: View {
             Divider()
 
             if let snap = ws.selectionSnapshot, !snap.text.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "text.cursor")
-                        .font(.caption)
-                        .foregroundStyle(Color.accentColor)
-                    Text("\(snap.text.count) chars selected — ready for Suggest")
-                        .font(.caption)
-                    Spacer()
-                    if ws.coworkerTab != .suggestOnSelection {
-                        Button("Open Suggest") {
-                            ws.coworkerTab = .suggestOnSelection
-                        }
-                        .font(.caption)
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(Color.accentColor.opacity(0.08))
-                Divider()
+                selectionReadyBar(charCount: snap.text.count)
             }
 
             if case .failed(let msg) = ws.saveStatus {
@@ -114,6 +95,20 @@ struct EditorWorkspaceView: View {
 
                 Spacer()
 
+                let lc = ws.auxiliaryCursorLineColumn
+                Text("Ln \(lc.line), Col \(lc.column)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+
+                Text("·")
+                    .foregroundStyle(.tertiary)
+
+                let metrics = TextMetrics.measure(ws.auxiliaryBody)
+                Text(metrics.display)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .help(metrics.tooltip)
+
                 if ws.currentChapter != nil {
                     Button {
                         ws.returnToActiveChapter()
@@ -124,13 +119,6 @@ struct EditorWorkspaceView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
-
-                Button("Save") {
-                    _ = ws.saveAuxiliaryNow()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .keyboardShortcut("s", modifiers: .command)
 
                 saveStatusPill
             }
@@ -147,7 +135,7 @@ struct EditorWorkspaceView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if item.area == .memory {
-                    Button("Open Reviewed Memory Diff…") {
+                    Button("Open Table / Diff Editor…") {
                         ws.showMemorySheet = true
                     }
                     .font(.caption)
@@ -160,13 +148,48 @@ struct EditorWorkspaceView: View {
 
             Divider()
 
+            if let snap = ws.auxiliarySelectionSnapshot, !snap.text.isEmpty {
+                selectionReadyBar(charCount: snap.text.count)
+            }
+
             if case .failed(let msg) = ws.saveStatus {
                 saveErrorBanner(message: msg)
             }
 
-            TextEditor(text: $ws.auxiliaryBody)
-                .font(.monospaced(.body)())
-                .padding(12)
+            ChapterTextView(
+                text: $ws.auxiliaryBody,
+                pendingCursorOffset: $ws.pendingAuxiliaryCursorUpdate,
+                fontSize: editorFontSize,
+                undoableEditSerial: ws.auxiliaryUndoableEditSerial
+            ) { cursor, range in
+                ws.updateAuxiliaryEditorState(cursorOffset: cursor, selectionRange: range)
+            }
+            .id(item.url)
+        }
+    }
+
+    private func selectionReadyBar(charCount: Int) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "text.cursor")
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                Text("\(charCount) chars selected — ready for Suggest")
+                    .font(.caption)
+                Spacer()
+                if ws.coworkerTab != .suggestOnSelection {
+                    Button("Open Suggest") {
+                        ws.coworkerTab = .suggestOnSelection
+                    }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(Color.accentColor.opacity(0.08))
+            Divider()
         }
     }
 
@@ -218,7 +241,7 @@ struct EditorWorkspaceView: View {
             Image(systemName: "doc.text.magnifyingglass")
                 .font(.system(size: 34))
                 .foregroundStyle(.secondary)
-            Text("No Chapter Selected")
+            Text("No File Selected")
                 .font(.title3.bold())
             Text("Create your first chapter or choose any story file in the Navigator.")
                 .font(.callout)

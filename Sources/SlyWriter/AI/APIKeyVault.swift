@@ -14,9 +14,21 @@ enum APIKeyVault {
     }
 
     static func load(provider: String) -> String? {
+        if let v = loadExact(account: "slywriter.ai.\(provider)") {
+            return v
+        }
+        // Migrate legacy "sillytraven" keychain item to "dzmm" if present.
+        if provider == "dzmm", let legacy = loadExact(account: "slywriter.ai.sillytraven") {
+            try? save(legacy, provider: "dzmm")
+            return legacy
+        }
+        return nil
+    }
+
+    private static func loadExact(account: String) -> String? {
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: "slywriter.ai.\(provider)",
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]

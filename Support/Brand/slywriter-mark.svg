@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">slywriter mark</title>
+  <desc id="desc">An open manuscript with a warm amber ink stroke curling into a sly spark.</desc>
+  <defs>
+    <linearGradient id="paper" x1="128" y1="132" x2="384" y2="377" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EE"/>
+      <stop offset="1" stop-color="#E9DFCE"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="178" y1="143" x2="364" y2="372" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFC66D"/>
+      <stop offset="1" stop-color="#F28A45"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#172438"/>
+  <path d="M256 365c-34-27-76-40-126-40-17 0-31 3-43 8V169c20-10 43-15 68-15 42 0 76 13 101 38v173Z" fill="url(#paper)"/>
+  <path d="M256 365c34-27 76-40 126-40 17 0 31 3 43 8V169c-20-10-43-15-68-15-42 0-76 13-101 38v173Z" fill="#F4EBDD"/>
+  <path d="M256 192v173" fill="none" stroke="#D6C9B5" stroke-width="8" stroke-linecap="round"/>
+  <path d="M112 211c15-6 30-9 45-9 21 0 40 4 56 12M112 245c15-6 30-9 45-9 17 0 31 2 44 7M300 214c17-8 36-12 57-12 15 0 30 3 43 9M311 246c13-7 28-10 44-10 15 0 30 3 43 9" fill="none" stroke="#A9A191" stroke-width="7" stroke-linecap="round" opacity=".64"/>
+  <path d="M289 330c31-18 56-40 70-66 14-26 11-45-4-49-13-3-25 9-29 22-4 12 2 22 15 22 17 0 36-17 48-40 11-21 18-44 23-66" fill="none" stroke="url(#ink)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m418 132 8 24 23 9-23 8-8 24-8-24-23-8 23-9 8-24Z" fill="#FFC66D"/>
+  <circle cx="354" cy="303" r="5" fill="#FFC66D"/>
+</svg>

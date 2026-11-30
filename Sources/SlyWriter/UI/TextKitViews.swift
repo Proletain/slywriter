@@ -406,3 +406,189 @@ struct DraftTextView: NSViewRepresentable {
         @objc func inspire() { dispatch(.inspiration) }
     }
 }
+
+// MARK: - Self-Sizing Non-Scrolling Bubble Text View (Chat §3.2)
+
+final class IntrinsicBubbleNSTextView: NSTextView {
+    override var intrinsicContentSize: NSSize {
+        guard let layoutManager = self.layoutManager,
+              let textContainer = self.textContainer else {
+            return super.intrinsicContentSize
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer)
+        return NSSize(
+            width: ceil(used.width + textContainerInset.width * 2),
+            height: max(20, ceil(used.height + textContainerInset.height * 2))
+        )
+    }
+
+    override func layout() {
+        if let tc = textContainer, bounds.width > 1 {
+            let targetWidth = max(1, bounds.width - textContainerInset.width * 2)
+            if abs(tc.containerSize.width - targetWidth) > 0.5 {
+                tc.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
+                invalidateIntrinsicContentSize()
+            }
+        }
+        super.layout()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        // Forward all scroll events directly to the outer transcript ScrollView.
+        nextResponder?.scrollWheel(with: event)
+    }
+}
+
+struct BubbleTextView: NSViewRepresentable {
+    let text: String
+    var clearSelectionSerial: Int = 0
+    var onSelectionTextChange: (String) -> Void
+    var onPick: (String, DraftDestination) -> Void
+
+    func makeNSView(context: Context) -> IntrinsicBubbleNSTextView {
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+
+        let container = NSTextContainer(size: NSSize(width: 260, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        layout.addTextContainer(container)
+
+        let tv = IntrinsicBubbleNSTextView(frame: .zero, textContainer: container)
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.delegate = context.coordinator
+
+        applyAttributedText(text, to: tv)
+        context.coordinator.view = tv
+        context.coordinator.lastRenderedText = text
+        context.coordinator.lastClearSerial = clearSelectionSerial
+        context.coordinator.onPick = onPick
+        context.coordinator.onSelectionTextChange = onSelectionTextChange
+        tv.menu = buildChatMenu(target: context.coordinator)
+        return tv
+    }
+
+    func updateNSView(_ tv: IntrinsicBubbleNSTextView, context: Context) {
+        context.coordinator.onPick = onPick
+        context.coordinator.onSelectionTextChange = onSelectionTextChange
+
+        if context.coordinator.lastRenderedText != text {
+            context.coordinator.lastRenderedText = text
+            applyAttributedText(text, to: tv)
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            tv.invalidateIntrinsicContentSize()
+            DispatchQueue.main.async { onSelectionTextChange("") }
+        } else if context.coordinator.lastClearSerial != clearSelectionSerial {
+            context.coordinator.lastClearSerial = clearSelectionSerial
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            DispatchQueue.main.async { onSelectionTextChange("") }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IntrinsicBubbleNSTextView, context: Context) -> CGSize {
+        guard let layoutManager = nsView.layoutManager,
+              let textContainer = nsView.textContainer else {
+            return CGSize(width: proposal.width ?? 200, height: 20)
+        }
+
+        let insetW = nsView.textContainerInset.width * 2
+        let insetH = nsView.textContainerInset.height * 2
+
+        if let proposedW = proposal.width {
+            if proposedW <= 1 {
+                return CGSize(width: 0, height: 20)
+            }
+            if proposedW.isFinite {
+                let targetWidth = max(1, proposedW - insetW)
+                textContainer.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
+                layoutManager.ensureLayout(for: textContainer)
+                let used = layoutManager.usedRect(for: textContainer)
+                let measuredW = min(proposedW, ceil(used.width + insetW + 1))
+                let measuredH = max(20, ceil(used.height + insetH))
+                return CGSize(width: measuredW, height: measuredH)
+            }
+        }
+
+        textContainer.containerSize = NSSize(width: 4_000 as CGFloat, height: CGFloat.greatestFiniteMagnitude)
+        layoutManager.ensureLayout(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer)
+        return CGSize(
+            width: ceil(used.width + insetW + 1),
+            height: max(20, ceil(used.height + insetH))
+        )
+    }
+
+    func makeCoordinator() -> Coord { Coord() }
+
+    private func applyAttributedText(_ string: String, to tv: NSTextView) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3.5
+        paragraph.paragraphSpacing = 4
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13.5, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraph
+        ]
+        tv.textStorage?.setAttributedString(NSAttributedString(string: string, attributes: attrs))
+    }
+
+    private func buildChatMenu(target: Coord) -> NSMenu {
+        let menu = NSMenu()
+        let items: [(String, Selector)] = [
+            ("Copy", #selector(Coord.copyText)),
+            ("Insert at Cursor", #selector(Coord.insertAtCursor)),
+            ("→ Notes", #selector(Coord.notes)),
+            ("→ Inspiration", #selector(Coord.inspire))
+        ]
+        for (title, sel) in items {
+            let item = menu.addItem(withTitle: title, action: sel, keyEquivalent: "")
+            item.target = target
+        }
+        return menu
+    }
+
+    final class Coord: NSObject, NSTextViewDelegate {
+        weak var view: NSTextView?
+        var lastRenderedText: String = ""
+        var lastClearSerial: Int = 0
+        var onPick: ((String, DraftDestination) -> Void)?
+        var onSelectionTextChange: ((String) -> Void)?
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            onSelectionTextChange?(sel())
+        }
+
+        private func sel() -> String {
+            guard let tv = view else { return "" }
+            let r = tv.selectedRange()
+            let ns = tv.string as NSString
+            guard r.location != NSNotFound, r.length > 0, r.location + r.length <= ns.length else {
+                return ""
+            }
+            return ns.substring(with: r)
+        }
+
+        private func dispatch(_ dest: DraftDestination) {
+            guard let tv = view else { return }
+            let scope = DraftActionScope.resolve(fullText: tv.string, selectedText: sel())
+            guard !scope.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            onPick?(scope.targetText, dest)
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            onSelectionTextChange?("")
+        }
+
+        @objc func copyText() { dispatch(.copy) }
+        @objc func insertAtCursor() { dispatch(.insertAtCursor) }
+        @objc func notes() { dispatch(.notes) }
+        @objc func inspire() { dispatch(.inspiration) }
+    }
+}

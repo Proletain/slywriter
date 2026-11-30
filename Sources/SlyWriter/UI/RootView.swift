@@ -62,8 +62,8 @@ struct RootView: View {
                     }
                 }
 
-                // Surface status feedback even on HomeView or when Cowriter is hidden (§1.2).
-                if let toast = ws.actionFeedback, (ws.project == nil || !layout.showCowriter) {
+                // Surface status feedback even on HomeView, when Cowriter is hidden, or in Chat tab (no banner row).
+                if let toast = ws.actionFeedback, (ws.project == nil || !layout.showCowriter || ws.coworkerTab == .chat) {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
@@ -144,6 +144,21 @@ struct RootView: View {
                 message: Text(alert.message),
                 dismissButton: .default(Text("OK"))
             )
+        }
+        .alert(item: $ws.pendingOverWindow) { req in
+            Alert(
+                title: Text("Prompt May Exceed Model Context Window"),
+                message: Text(req.estimate.warningDetail),
+                primaryButton: .default(Text("Send Anyway")) {
+                    ws.confirmOverWindowSend()
+                },
+                secondaryButton: .cancel(Text("Cancel — Trim Context")) {
+                    ws.cancelOverWindowSend()
+                }
+            )
+        }
+        .task {
+            await ws.refreshRemoteModelCatalogOnce()
         }
         .alert(item: $ws.pendingSwitch) { req in
             Alert(

@@ -168,6 +168,7 @@ final class DraftSession: ObservableObject {
     @Published private(set) var attempts: [DraftAttempt] = []
     @Published var index = 0
     @Published var steerHistory: [String] = []
+    @Published var capturedDocumentURL: URL?
     @Published var capturedCursorOffset: Int?
     @Published var capturedSelection: SelectionContextSnapshot?
 
@@ -201,6 +202,7 @@ final class DraftSession: ObservableObject {
         index = 0
         steerHistory = []
         if !keepTarget {
+            capturedDocumentURL = nil
             capturedCursorOffset = nil
             capturedSelection = nil
         }
@@ -216,21 +218,68 @@ final class DraftSession: ObservableObject {
     }
 }
 
-struct AISettings: Codable, Equatable {
-    var providerID = "deepseek"
-    var model = "deepseek-chat"
-    var customBaseURL: String?
+enum DZMMAPIMode: String, Codable, CaseIterable, Identifiable {
+    case v1OpenAI = "v1"
+    case v2CardChat = "v2"
 
-    static func load() -> AISettings {
-        guard let data = UserDefaults.standard.data(forKey: "slywriter.ai"),
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .v1OpenAI: return "v1 Chat Completions (OpenAI-compatible)"
+        case .v2CardChat: return "v2 Card-Chat (Character Card + Context)"
+        }
+    }
+}
+
+struct AISettings: Codable, Equatable {
+    static let defaultMaxTokens = 1_200
+
+    var providerID = "dzmm"
+    var model = "x-apex-surge-0505-16k"
+    var customBaseURL: String?
+    /// Maximum completion tokens (`0` omits `max_tokens` from the request payload).
+    var maxTokens: Int = Self.defaultMaxTokens
+    var dzmmMode: DZMMAPIMode = .v1OpenAI
+
+    init(
+        providerID: String = "dzmm",
+        model: String = "x-apex-surge-0505-16k",
+        customBaseURL: String? = nil,
+        maxTokens: Int = Self.defaultMaxTokens,
+        dzmmMode: DZMMAPIMode = .v1OpenAI
+    ) {
+        self.providerID = Self.normalizeProviderID(providerID)
+        self.model = model
+        self.customBaseURL = customBaseURL
+        self.maxTokens = max(0, maxTokens)
+        self.dzmmMode = dzmmMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawProvider = try c.decodeIfPresent(String.self, forKey: .providerID) ?? "dzmm"
+        providerID = Self.normalizeProviderID(rawProvider)
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ProviderProfile.find(providerID).models[0]
+        customBaseURL = try c.decodeIfPresent(String.self, forKey: .customBaseURL)
+        maxTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .maxTokens) ?? Self.defaultMaxTokens)
+        dzmmMode = try c.decodeIfPresent(DZMMAPIMode.self, forKey: .dzmmMode) ?? .v1OpenAI
+    }
+
+    private static func normalizeProviderID(_ raw: String) -> String {
+        raw == "sillytraven" ? "dzmm" : raw
+    }
+
+    static func load(_ defaults: UserDefaults = .standard) -> AISettings {
+        guard let data = defaults.data(forKey: "slywriter.ai"),
               let s = try? JSONDecoder().decode(AISettings.self, from: data) else {
             return AISettings()
         }
         return s
     }
 
-    func save() {
-        if let d = try? JSONEncoder().encode(self) { UserDefaults.standard.set(d, forKey: "slywriter.ai") }
+    func save(_ defaults: UserDefaults = .standard) {
+        if let d = try? JSONEncoder().encode(self) { defaults.set(d, forKey: "slywriter.ai") }
     }
 }
 
@@ -240,8 +289,26 @@ struct ProviderProfile: Identifiable, Hashable {
     let baseURL: URL
     let models: [String]
     let help: URL
+    let isThirdPartyProxy: Bool
+
+    init(id: String, label: String, baseURL: URL, models: [String], help: URL, isThirdPartyProxy: Bool = false) {
+        self.id = id
+        self.label = label
+        self.baseURL = baseURL
+        self.models = models
+        self.help = help
+        self.isThirdPartyProxy = isThirdPartyProxy
+    }
 
     static let catalog: [ProviderProfile] = [
+        .init(
+            id: "dzmm",
+            label: "DZMM",
+            baseURL: URL(string: "https://api.sillytraven.dev/api/ai/v1")!,
+            models: ModelCatalog.curatedDZMMModels.map(\.id),
+            help: URL(string: "https://api.sillytraven.dev/")!,
+            isThirdPartyProxy: true
+        ),
         .init(id: "deepseek", label: "DeepSeek", baseURL: URL(string: "https://api.deepseek.com/v1")!,
               models: ["deepseek-chat", "deepseek-reasoner"], help: URL(string: "https://platform.deepseek.com/")!),
         .init(id: "gemini", label: "Gemini",

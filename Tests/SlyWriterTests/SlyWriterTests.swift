@@ -751,4 +751,362 @@ final class SlyWriterTests: XCTestCase {
             XCTFail("Expected mismatched column row to fall back to Markdown")
         }
     }
+
+    @MainActor
+    func testStoryFileLoreContinueSuggestAndChatIntegration() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        let originalChapterText = ws.chapterBody
+
+        let wbItems = ws.areaFiles[.worldbook] ?? []
+        let heroItem = try XCTUnwrap(wbItems.first(where: { $0.displayName == "hero.md" }))
+        ws.selectAuxiliaryFile(heroItem)
+
+        XCTAssertEqual(ws.activeTargetArea, .worldbook)
+        XCTAssertEqual(ws.activeTargetName, "hero.md")
+
+        // Ensure hero.md mentions "rain" so rain-omen matches, while hero.md itself is not duplicated in ## Lorebook
+        ws.auxiliaryBody = "---\nkeys: [she, 女主]\npriority: 8\n---\n\nWatches the rain from the upper room."
+        let endOffset = (ws.auxiliaryBody as NSString).length
+        ws.updateAuxiliaryEditorState(cursorOffset: endOffset, selectionRange: nil)
+
+        // 1. Continue prompt on Worldbook file uses Worldbook role guidance & <<<CURSOR>>>
+        let continueBundle = try XCTUnwrap(ws.previewBundle(for: .continueProse))
+        let sys = continueBundle.messages[0].content
+        let usr = continueBundle.messages[1].content
+        XCTAssertTrue(sys.contains("Worldbook / Lorebook entry (`hero.md`)"))
+        XCTAssertTrue(continueBundle.matchedLorebookTitles.contains("rain-omen"))
+        XCTAssertFalse(continueBundle.matchedLorebookTitles.contains("hero"))
+        XCTAssertTrue(usr.contains("### Worldbook (hero.md)"))
+        XCTAssertTrue(usr.contains("<<<CURSOR>>>"))
+
+        // 2. Insert Continue prose updates hero.md undoably and leaves chapter untouched
+        let prevSerial = ws.auxiliaryUndoableEditSerial
+        ws.insertContinueProse("Carries a silver key.")
+        XCTAssertEqual(ws.auxiliaryUndoableEditSerial, prevSerial + 1)
+        XCTAssertTrue(ws.auxiliaryBody.contains("Carries a silver key."))
+        XCTAssertEqual(ws.chapterBody, originalChapterText)
+        let savedLoreOnDisk = try String(contentsOf: heroItem.url, encoding: .utf8)
+        XCTAssertTrue(savedLoreOnDisk.contains("Carries a silver key."))
+
+        // 3. Suggest Replace & Insert After on Worldbook selection
+        let nsLore = ws.auxiliaryBody as NSString
+        let selRange = nsLore.range(of: "Carries a silver key.")
+        ws.updateAuxiliaryEditorState(cursorOffset: selRange.location, selectionRange: selRange)
+        let suggestBundle = try XCTUnwrap(ws.previewBundle(for: .suggestOnSelection))
+        XCTAssertTrue(suggestBundle.messages[1].content.contains("### Target File: Worldbook (hero.md)"))
+        XCTAssertTrue(suggestBundle.messages[1].content.contains("Carries a silver key."))
+
+        ws.suggestSession.capturedDocumentURL = heroItem.url
+        ws.suggestSession.capturedSelection = try XCTUnwrap(ws.activeSelectionSnapshot)
+        ws.replaceSelectionWithSuggest("Guards a tarnished brass key.")
+        XCTAssertTrue(ws.auxiliaryBody.contains("Guards a tarnished brass key."))
+        XCTAssertFalse(ws.auxiliaryBody.contains("Carries a silver key."))
+        XCTAssertEqual(ws.chapterBody, originalChapterText)
+
+        // 4. Chat excerpt reflects the open Worldbook file
+        ws.chatContextLimit = 4_000
+        let chatBundle = try XCTUnwrap(ws.previewBundle(for: .chat))
+        XCTAssertTrue(chatBundle.messages[0].content.contains("### Active Worldbook Excerpt (hero.md"))
+    }
+
+    func testDZMMPresetV1AndV2PayloadsSSEParserAndModelCatalog() throws {
+        let profile = ProviderProfile.find("dzmm")
+        XCTAssertEqual(profile.label, "DZMM")
+        XCTAssertTrue(profile.isThirdPartyProxy)
+        XCTAssertEqual(profile.models.first, "x-apex-surge-0505-16k")
+        XCTAssertTrue(profile.models.contains("x-apex-dash-0826-128k"))
+        XCTAssertTrue(profile.models.contains("nalang-turbo-1115"))
+
+        // Legacy "sillytraven" providerID auto-migrates to "dzmm", and missing maxTokens defaults to 1200
+        let legacyJSON = #"{"providerID":"sillytraven","model":"custom-model-v1"}"#.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(AISettings.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.providerID, "dzmm")
+        XCTAssertEqual(decodedLegacy.maxTokens, 1_200)
+        XCTAssertEqual(decodedLegacy.dzmmMode, .v1OpenAI)
+        XCTAssertEqual(decodedLegacy.model, "custom-model-v1")
+
+        // 1. DZMM v1 OpenAI-compatible payload & endpoint
+        let v1Settings = AISettings(providerID: "dzmm", model: "x-apex-surge-0505-16k", maxTokens: 800, dzmmMode: .v1OpenAI)
+        XCTAssertEqual(
+            CompletionClient.resolvedEndpoint(for: v1Settings).absoluteString,
+            "https://api.sillytraven.dev/api/ai/v1/chat/completions"
+        )
+        let pV1 = CompletionClient.makePayload(
+            messages: [ChatMessage(role: .user, content: "你好")],
+            settings: v1Settings
+        )
+        XCTAssertEqual(pV1.stream, true)
+        XCTAssertEqual(pV1.temperature, 0.7)
+        XCTAssertEqual(pV1.max_tokens, 800)
+        XCTAssertEqual(pV1.top_p, 0.35)
+        XCTAssertEqual(pV1.repetition_penalty, 1.05)
+
+        let pZeroMax = CompletionClient.makePayload(
+            messages: [ChatMessage(role: .user, content: "Hi")],
+            settings: AISettings(providerID: "dzmm", model: "x-apex-surge-0505-16k", maxTokens: 0)
+        )
+        let jsonZeroMax = String(data: try JSONEncoder().encode(pZeroMax), encoding: .utf8)!
+        XCTAssertFalse(jsonZeroMax.contains("max_tokens"))
+
+        // 2. DZMM v2 Card-Chat endpoint & structured card/context conversion
+        let v2Settings = AISettings(providerID: "dzmm", model: "x-apex-surge-0505-16k", maxTokens: 800, dzmmMode: .v2CardChat)
+        XCTAssertEqual(
+            CompletionClient.resolvedEndpoint(for: v2Settings).absoluteString,
+            "https://api.sillytraven.dev/api/ai/v2/chat/completions"
+        )
+        let sysContent = """
+        You are a disciplined literary cowriter.
+
+        ---
+
+        Maintain third-person limited POV.
+
+        ---
+
+        ## Lorebook (matched entries)
+        Ailin guards the lighthouse on Shattered Reef.
+
+        ---
+
+        ### Story memory (persistent facts — obey strictly)
+        | Key | Value |
+        |---|---|
+        | Weather | Stormy |
+        """
+        let cardPayload = CompletionClient.makeDZMMCardPayload(
+            messages: [
+                ChatMessage(role: .system, content: sysContent),
+                ChatMessage(role: .assistant, content: "上一幕刚刚结束。"),
+                ChatMessage(role: .user, content: "请继续写下一段。")
+            ],
+            settings: v2Settings,
+            conversationID: "conv_test_01",
+            requestID: "req_test_01",
+            userID: "user_test_01"
+        )
+        XCTAssertEqual(cardPayload.style, "standard")
+        XCTAssertEqual(cardPayload.conversation_id, "conv_test_01")
+        XCTAssertEqual(cardPayload.request_id, "req_test_01")
+        XCTAssertEqual(cardPayload.user_id, "user_test_01")
+        XCTAssertEqual(cardPayload.temperature, 0.8)
+        XCTAssertEqual(cardPayload.max_tokens, 800)
+        XCTAssertTrue(cardPayload.card.system_prompt.contains("disciplined literary cowriter"))
+        XCTAssertEqual(cardPayload.context.count, 2)
+        XCTAssertEqual(cardPayload.context[0].title, "Lorebook (matched entries)")
+        XCTAssertTrue(cardPayload.context[0].content.contains("Shattered Reef"))
+        XCTAssertEqual(cardPayload.messages.map(\.role), ["assistant", "user"])
+
+        // 3. SSE stream parser & standard JSON fallback
+        let sseStream = """
+        data: {"choices":[{"delta":{"role":"assistant"}}]}
+
+        data: {"choices":[{"delta":{"content":"海风呼啸着"}}]}
+
+        data: {"choices":[{"delta":{"content":"掠过灯塔。"}}]}
+
+        data: [DONE]
+        """.data(using: .utf8)!
+        let parsedSSE = try CompletionClient.parseResponse(data: sseStream, contentType: "text/event-stream")
+        XCTAssertEqual(parsedSSE, "海风呼啸着掠过灯塔。")
+
+        let plainJSON = #"{"choices":[{"message":{"content":"OK"}}]}"#.data(using: .utf8)!
+        XCTAssertEqual(try CompletionClient.parseResponse(data: plainJSON, contentType: "application/json"), "OK")
+
+        // 4. ModelCatalog windows, suffix inference, & authenticated remote model cache
+        let suite = UserDefaults(suiteName: "slywriter.catalog.\(UUID().uuidString)")!
+        XCTAssertEqual(ModelCatalog.windowSpec(for: "x-apex-surge-0505-16k", defaults: suite).contextWindow, 16_384)
+        XCTAssertEqual(ModelCatalog.windowSpec(for: "x-apex-dash-0826-128k", defaults: suite).contextWindow, 131_072)
+        XCTAssertFalse(ModelCatalog.windowSpec(for: "x-apex-dash-0826-128k", defaults: suite).isAssumed)
+        XCTAssertEqual(ModelCatalog.windowSpec(for: "brand-new-64k", defaults: suite).contextWindow, 65_536)
+
+        let unknownSpec = ModelCatalog.windowSpec(for: "brand-new-unknown-model", defaults: suite)
+        XCTAssertEqual(unknownSpec.contextWindow, 16_384)
+        XCTAssertTrue(unknownSpec.isAssumed)
+        XCTAssertEqual(unknownSpec.formattedWindow, "16K*")
+
+        let endpoints = ModelCatalog.candidateModelEndpoints(customBaseURL: nil).map(\.absoluteString)
+        XCTAssertEqual(
+            endpoints,
+            [
+                "https://api.sillytraven.dev/api/ai/v2/models",
+                "https://api.sillytraven.dev/api/ai/v1/models"
+            ]
+        )
+
+        let remotePayload = """
+        {
+          "data": [
+            {"id": "x-apex-surge-0505-16k", "name": "Surge 16K"},
+            {"id": "x-apex-omega-64k", "name": "Omega 64K", "context_window": 65536}
+          ]
+        }
+        """.data(using: .utf8)!
+        let parsedRemote = try ModelCatalog.parseRemoteModels(from: remotePayload)
+        ModelCatalog.saveCachedDZMMModels(parsedRemote, suite)
+
+        let presets = ModelCatalog.presetModels(for: "dzmm", defaults: suite)
+        XCTAssertEqual(presets.first, "x-apex-surge-0505-16k")
+        XCTAssertTrue(presets.contains("x-apex-omega-64k"))
+        XCTAssertEqual(ModelCatalog.windowSpec(for: "x-apex-omega-64k", defaults: suite).contextWindow, 65_536)
+    }
+
+    @MainActor
+    func testContextWindowGuardWarnsBeforeSendingAndAccepts128KChapter() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+
+        // 1. 128K DZMM model comfortably fits a full chapter + memory + worldbook
+        ws.ai = AISettings(providerID: "dzmm", model: "x-apex-dash-0826-128k", maxTokens: 4_096)
+        ws.chapterBody = String(repeating: "The storm battered the harbor walls. ", count: 800) // ~30k chars (~8.5k tokens)
+        let okEstimate = try XCTUnwrap(ws.windowEstimate(for: .continueProse))
+        XCTAssertFalse(okEstimate.isOverWindow)
+        XCTAssertTrue(okEstimate.badgeText.contains("/ 128K tokens"))
+
+        // 2. Over-window prompt raises pre-send confirmation without mutating chat session on disk
+        // Use ollama providerID so hasAPIKey is true without touching Keychain, with a custom unknown model (16K assumed)
+        ws.ai = AISettings(providerID: "ollama", model: "custom-small-model", maxTokens: 4_096)
+        ws.steering.text = String(repeating: "Detailed worldbuilding steering note. ", count: 1_500) // pushes prompt > 16K tokens
+
+        ws.sendChatMessage("Does this exceed the window?")
+        XCTAssertNotNil(ws.pendingOverWindow, "Expected pre-send warning before network call")
+        XCTAssertFalse(ws.busy)
+        XCTAssertTrue(ws.chatSessions.isEmpty, "Session should not be written before user confirms over-window send")
+
+        ws.cancelOverWindowSend()
+        XCTAssertNil(ws.pendingOverWindow)
+        XCTAssertEqual(ws.restoredChatDraft, "Does this exceed the window?")
+    }
+
+    @MainActor
+    func testChatBubblesRenderFullHeightWithoutNestedScrollAndScopeSelection() async throws {
+        func collectSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+            var found: [T] = []
+            if let match = root as? T { found.append(match) }
+            for sub in root.subviews {
+                found.append(contentsOf: collectSubviews(of: type, in: sub))
+            }
+            return found
+        }
+        func pump(_ s: TimeInterval = 0.25) {
+            RunLoop.main.run(until: Date().addingTimeInterval(s))
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        ws.coworkerTab = .chat
+
+        let longParagraph = "The lantern light trembled across the wet cobblestones as Ailin traced the salt-stained map. "
+        let twoThousandCharReply = "KEY_OPENING_PHRASE. " + String(repeating: longParagraph, count: 24) + "\n\nFinal beat at the harbor gate."
+        XCTAssertGreaterThan(twoThousandCharReply.count, 2_000)
+
+        var session = ChatStore.makeNewSession()
+        session.title = "Harbor Brainstorm"
+        session.messages = [
+            ChatTurn(role: .user, content: "Give me a detailed harbor beat."),
+            ChatTurn(role: .assistant, content: twoThousandCharReply, thinking: "Checking lantern motifs.")
+        ]
+        try ChatStore.save(session, in: dir)
+        ws.selectChatSession(session)
+
+        let host = NSHostingView(rootView: ChatTabView().environmentObject(ws))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 365, height: 680),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        pump(0.35)
+
+        let scrollViews = collectSubviews(of: NSScrollView.self, in: host)
+        let bubbleTextViews = collectSubviews(of: IntrinsicBubbleNSTextView.self, in: host)
+
+        XCTAssertEqual(bubbleTextViews.count, 1, "Expected one rendered IntrinsicBubbleNSTextView for the assistant reply")
+        let bubbleTV = try XCTUnwrap(bubbleTextViews.first)
+
+        // 1. No nested NSScrollView inside the bubble; its enclosingScrollView is the outer transcript ScrollView
+        XCTAssertTrue(collectSubviews(of: NSScrollView.self, in: bubbleTV).isEmpty)
+        XCTAssertEqual(scrollViews.count, 1, "Transcript must have only one scroll surface (no nested bubble scroller)")
+        XCTAssertTrue(bubbleTV.enclosingScrollView === scrollViews.first)
+
+        // 2. 2,000+ char reply expands to its full laid-out height (well above the old 280pt cap)
+        XCTAssertGreaterThan(bubbleTV.frame.height, 500, "Long reply must render in full without 280pt height cap")
+
+        // 3. Selecting text inside the bubble scopes actions (e.g. Insert at Cursor) to that selection only
+        let targetPhrase = "KEY_OPENING_PHRASE."
+        let range = (bubbleTV.string as NSString).range(of: targetPhrase)
+        XCTAssertNotEqual(range.location, NSNotFound)
+        bubbleTV.setSelectedRange(range)
+        NotificationCenter.default.post(name: NSTextView.didChangeSelectionNotification, object: bubbleTV)
+        pump(0.05)
+
+        let menu = try XCTUnwrap(bubbleTV.menu)
+        let insertItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Insert at Cursor" }))
+        _ = insertItem.target?.perform(insertItem.action)
+        pump(0.05)
+
+        XCTAssertTrue(ws.chapterBody.contains(targetPhrase))
+        XCTAssertFalse(ws.chapterBody.contains("Final beat at the harbor gate."), "Only the selected phrase should be inserted")
+        XCTAssertEqual(bubbleTV.selectedRange().length, 0, "Selection should clear after action")
+    }
+
+    @MainActor
+    func testChatErrorBubbleAndRetryWithoutDuplicatingUserTurn() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        ws.ai = AISettings(providerID: "ollama", model: "qwen2.5", maxTokens: 800)
+
+        var attempt = 0
+        ws.client.transportOverride = { _, _, _ in
+            attempt += 1
+            if attempt == 1 {
+                throw CompletionClient.ClientError.http("HTTP 502: Bad Gateway")
+            }
+            return "<think>Replanning beat</think>The foghorn sounded twice across the pier."
+        }
+
+        // First attempt fails -> sets chatError, keeps user turn on session
+        ws.sendChatMessage("What happens at the pier?")
+        for _ in 0 ..< 30 where ws.isChatBusy {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        XCTAssertEqual(attempt, 1)
+        XCTAssertNotNil(ws.chatError)
+        XCTAssertEqual(ws.activeChatSession?.messages.count, 1)
+        XCTAssertEqual(ws.activeChatSession?.messages.first?.role, .user)
+
+        // Retry succeeds -> clears chatError, appends assistant reply without duplicating user turn
+        ws.retryLastChat()
+        for _ in 0 ..< 30 where ws.isChatBusy {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        XCTAssertEqual(attempt, 2)
+        XCTAssertNil(ws.chatError)
+        XCTAssertEqual(ws.activeChatSession?.messages.count, 2)
+        XCTAssertEqual(ws.activeChatSession?.messages.first?.role, .user)
+        XCTAssertEqual(ws.activeChatSession?.messages.last?.role, .assistant)
+        XCTAssertEqual(ws.activeChatSession?.messages.last?.content, "The foghorn sounded twice across the pier.")
+        XCTAssertEqual(ws.activeChatSession?.messages.last?.thinking, "Replanning beat")
+    }
 }

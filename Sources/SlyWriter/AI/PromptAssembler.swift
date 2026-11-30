@@ -10,6 +10,9 @@ enum PromptAssembler {
     struct Input {
         let root: URL
         let action: CoworkerAction
+        var targetArea: ProjectArea = .chapters
+        var targetName: String = "Chapter"
+        var targetURL: URL? = nil
         let chapter: String
         let cursorOffset: Int
         let selection: String?
@@ -22,6 +25,8 @@ enum PromptAssembler {
 
     struct ChatInput {
         let root: URL
+        var targetArea: ProjectArea = .chapters
+        var targetName: String = "Chapter"
         let chapter: String
         let cursorOffset: Int
         let chapterContextLimit: Int
@@ -31,36 +36,75 @@ enum PromptAssembler {
 
     static func bundle(_ input: Input) -> PromptBundle {
         let loreText = input.chapter + "\n" + (input.selection ?? "")
-        let (sysParts, matchedLore) = baseSystemParts(root: input.root, loreContext: loreText, steering: input.steering)
+        var (sysParts, matchedLore) = baseSystemParts(
+            root: input.root,
+            loreContext: loreText,
+            steering: input.steering,
+            excludingLoreTitle: input.targetArea == .worldbook
+                ? input.targetURL?.deletingPathExtension().lastPathComponent
+                : nil
+        )
 
-        let preset = input.action == .continueProse ? "prompts/presets/continue.md" : "prompts/presets/suggest.md"
-        let task = read(input.root, preset) ?? ""
+        if input.targetArea != .chapters {
+            sysParts.append(areaRoleGuidance(area: input.targetArea, name: input.targetName))
+        }
 
         let user: String
         switch input.action {
         case .continueProse, .chat:
-            let chapterWithCursor = ParagraphContext.withCursor(input.chapter, utf16Offset: input.cursorOffset)
-            user = """
-            ### Chapter
-            \(chapterWithCursor)
+            let docWithCursor = ParagraphContext.withCursor(input.chapter, utf16Offset: input.cursorOffset)
+            if input.targetArea == .chapters {
+                let task = read(input.root, "prompts/presets/continue.md") ?? ""
+                user = """
+                ### Chapter
+                \(docWithCursor)
 
-            ### Task
-            \(task)
-            """
+                ### Task
+                \(task)
+                """
+            } else {
+                user = """
+                ### \(input.targetArea.title) (\(input.targetName))
+                \(docWithCursor)
+
+                ### Task
+                Continue directly from <<<CURSOR>>> for this \(input.targetArea.title.lowercased()) document. Output ONLY the new text to insert at <<<CURSOR>>>, matching the file's structure, language, and purpose (no extra commentary or code fences).
+                """
+            }
+
         case .suggestOnSelection:
-            user = """
-            <<<CONTEXT_ABOVE>>>
-            \(input.above)
+            if input.targetArea == .chapters {
+                let task = read(input.root, "prompts/presets/suggest.md") ?? ""
+                user = """
+                <<<CONTEXT_ABOVE>>>
+                \(input.above)
 
-            <<<SELECTION>>>
-            \(input.selection ?? "")
+                <<<SELECTION>>>
+                \(input.selection ?? "")
 
-            <<<CONTEXT_BELOW>>>
-            \(input.below)
+                <<<CONTEXT_BELOW>>>
+                \(input.below)
 
-            ### Task
-            \(task)
-            """
+                ### Task
+                \(task)
+                """
+            } else {
+                user = """
+                ### Target File: \(input.targetArea.title) (\(input.targetName))
+
+                <<<CONTEXT_ABOVE>>>
+                \(input.above)
+
+                <<<SELECTION>>>
+                \(input.selection ?? "")
+
+                <<<CONTEXT_BELOW>>>
+                \(input.below)
+
+                ### Task
+                Propose an improved, expanded, or alternative version of <<<SELECTION>>> suited for this \(input.targetArea.title.lowercased()) file, respecting <<<CONTEXT_ABOVE>>>, <<<CONTEXT_BELOW>>>, and established story canon. Output ONLY the replacement text.
+                """
+            }
         }
 
         var messages: [ChatMessage] = [
@@ -87,25 +131,27 @@ enum PromptAssembler {
     static func chatBundle(_ input: ChatInput) -> PromptBundle {
         let trimmedTurns = ChatStore.trimTurns(input.turns)
         let recentChatText = trimmedTurns.map(\.content).joined(separator: "\n")
-        // Lorebook, memory chart, style, prompts, and steering are always included in full (§3.4).
         var (sysParts, matchedLore) = baseSystemParts(
             root: input.root,
             loreContext: input.chapter + "\n" + recentChatText,
-            steering: input.steering
+            steering: input.steering,
+            excludingLoreTitle: nil
         )
 
         let chatPreset = readNonEmpty(input.root, "prompts/presets/chat.md")
             ?? ProjectBootstrap.DefaultFiles.defaultChatPreset
         sysParts.append("### Cowriter Chat Role\n\n\(chatPreset)")
 
-        // Only the manuscript excerpt is capped by the slider (§3.4).
         let excerpt = ChatStore.chapterExcerpt(
             chapter: input.chapter,
             cursorOffset: input.cursorOffset,
             maxChars: input.chapterContextLimit
         )
         if !excerpt.isEmpty {
-            sysParts.append("### Manuscript Excerpt (up to \(input.chapterContextLimit) chars)\n\n\(excerpt)")
+            let heading = input.targetArea == .chapters
+                ? "### Manuscript Excerpt (up to \(input.chapterContextLimit) chars)"
+                : "### Active \(input.targetArea.title) Excerpt (\(input.targetName), up to \(input.chapterContextLimit) chars)"
+            sysParts.append("\(heading)\n\n\(excerpt)")
         }
 
         var messages: [ChatMessage] = [
@@ -141,12 +187,41 @@ enum PromptAssembler {
         ]
     }
 
-    private static func baseSystemParts(root: URL, loreContext: String, steering: Steering) -> ([String], [LoreEntry]) {
+    private static func areaRoleGuidance(area: ProjectArea, name: String) -> String {
+        let detail: String
+        switch area {
+        case .chapters:
+            detail = "Write narrative manuscript prose."
+        case .worldbook:
+            detail = "You are co-writing a Worldbook / Lorebook entry (`\(name)`). Write clear, evocative lore facts, rules, history, character traits, or setting details consistent with the story's world and memory — NOT scene narrative unless asked. Do not repeat YAML `---` frontmatter."
+        case .notes:
+            detail = "You are co-writing a Story Notes / Outline document (`\(name)`). Write actionable plot beats, character ideas, outlines, or brainstormed notes matching the document's style."
+        case .inspiration:
+            detail = "You are co-writing in the Inspiration Bank (`\(name)`). Write vivid prose fragments, dialogue sparks, or atmospheric seeds."
+        case .memory:
+            detail = "You are co-writing in the Story Memory file (`\(name)`). Keep facts concise, accurate, and formatted consistently with the existing chart or notes."
+        case .prompts:
+            detail = "You are co-writing an AI Prompt / Persona template (`\(name)`). Write clear, direct system/task instructions for a fiction writing assistant."
+        case .scene:
+            detail = "You are co-writing Scene Steering notes (`\(name)`). Write concise tone, pacing, and beat guidance for the scene."
+        case .style:
+            detail = "You are co-writing Style & Voice Examples (`\(name)`). Write or refine sample passages that exemplify the desired narrative voice."
+        }
+        return "### Active Document Role\n\n\(detail)"
+    }
+
+    private static func baseSystemParts(
+        root: URL,
+        loreContext: String,
+        steering: Steering,
+        excludingLoreTitle: String?
+    ) -> ([String], [LoreEntry]) {
         var sys: [String] = []
         for rel in ["prompts/main.md", "prompts/persona.md", "prompts/narrator.md", "prompts/scenario.md"] {
             if let t = readNonEmpty(root, rel) { sys.append(t) }
         }
         let matchedLore = Lorebook.matchedEntries(root: root, in: loreContext)
+            .filter { $0.title != excludingLoreTitle }
         if !matchedLore.isEmpty {
             var out = "## Lorebook\n\n"
             for e in matchedLore {

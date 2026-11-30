@@ -70,6 +70,49 @@ struct GlobalAlert: Identifiable, Equatable {
     let message: String
 }
 
+struct ContextWindowEstimate: Equatable {
+    let estimatedPromptTokens: Int
+    let reservedOutputTokens: Int
+    let spec: ModelWindowSpec
+
+    var exceedsPromptWindow: Bool {
+        estimatedPromptTokens > spec.contextWindow
+    }
+
+    var exceedsTotalBudget: Bool {
+        estimatedPromptTokens + reservedOutputTokens > spec.contextWindow
+    }
+
+    var isOverWindow: Bool {
+        exceedsPromptWindow || exceedsTotalBudget
+    }
+
+    /// Compact `~N / WINDOW tokens` display (§2.4).
+    var badgeText: String {
+        "~\(estimatedPromptTokens.formatted()) / \(spec.formattedWindow) tokens"
+    }
+
+    var warningDetail: String {
+        let assumedNote = spec.isAssumed
+            ? " (assumed 16K conservative window for custom model \"\(spec.id)\")"
+            : " (model \"\(spec.id)\" window: \(spec.contextWindow.formatted()) tokens)"
+        let maxOutPart = reservedOutputTokens > 0
+            ? " plus \(reservedOutputTokens.formatted()) max_tokens"
+            : ""
+        return "Prompt is ~\(estimatedPromptTokens.formatted()) tokens\(maxOutPart)\(assumedNote).\n\nMemory and worldbook are never truncated automatically. Lower the Chat excerpt slider, trim Steering, or reduce Max Output Tokens — or click Send Anyway."
+    }
+}
+
+struct PendingOverWindowRequest: Identifiable, Equatable {
+    let id = UUID()
+    enum Action: Equatable {
+        case draft(CoworkerAction)
+        case chat(String)
+    }
+    let action: Action
+    let estimate: ContextWindowEstimate
+}
+
 struct PendingSwitchRequest: Identifiable, Equatable {
     let id = UUID()
     enum Target: Equatable {
@@ -107,6 +150,9 @@ final class WorkspaceStore: ObservableObject {
 
     @Published var saveStatus: SaveStatus = .idle
     @Published var pendingSwitch: PendingSwitchRequest?
+    @Published var pendingOverWindow: PendingOverWindowRequest?
+    @Published var restoredChatDraft: String?
+    @Published var remoteCatalogVersion = 0
     @Published var globalAlert: GlobalAlert?
 
     @Published var memoryBody = ""
@@ -130,13 +176,20 @@ final class WorkspaceStore: ObservableObject {
     }
 
     @Published var busy = false
+    @Published var isChatBusy = false
     @Published var aiError: String?
+    @Published var chatError: String?
     @Published var actionFeedback: String?
 
     @Published var cursorOffset: Int = 0
     @Published var selectionSnapshot: SelectionContextSnapshot?
     @Published var pendingTextCursorUpdate: Int?
     @Published var undoableEditSerial = 0
+
+    @Published var auxiliaryCursorOffset: Int = 0
+    @Published var auxiliarySelectionSnapshot: SelectionContextSnapshot?
+    @Published var pendingAuxiliaryCursorUpdate: Int?
+    @Published var auxiliaryUndoableEditSerial = 0
 
     @Published var openFolderSignal = 0
     @Published var showMemorySheet = false
@@ -145,11 +198,13 @@ final class WorkspaceStore: ObservableObject {
     @Published var showRenameOpenNovelSheet = false
 
     private var bag = Set<AnyCancellable>()
-    private let client = CompletionClient()
+    var client = CompletionClient()
     private var activeAITask: Task<Void, Never>?
     private var feedbackTask: Task<Void, Never>?
+    private var lastFailedChatInput: String?
     private var isLoadingDocument = false
     private var isLoadingProjectSettings = false
+    private var didFetchRemoteModelsThisLaunch = false
     private var chapterDirty = false
     private var auxiliaryDirty = false
 
@@ -219,6 +274,58 @@ final class WorkspaceStore: ObservableObject {
         ParagraphContext.lineAndColumn(in: chapterBody, utf16Offset: cursorOffset)
     }
 
+    var auxiliaryCursorLineColumn: (line: Int, column: Int) {
+        ParagraphContext.lineAndColumn(in: auxiliaryBody, utf16Offset: auxiliaryCursorOffset)
+    }
+
+    var activeTargetArea: ProjectArea? {
+        switch activeDocument {
+        case .chapter: return .chapters
+        case .auxiliary(let item): return item.area
+        case .none: return nil
+        }
+    }
+
+    var activeTargetName: String? {
+        switch activeDocument {
+        case .chapter(let ch): return ch.title
+        case .auxiliary(let item): return item.displayName
+        case .none: return nil
+        }
+    }
+
+    var activeTargetBadgeLabel: String? {
+        switch activeDocument {
+        case .chapter(let ch): return "Chapter · \(ch.title)"
+        case .auxiliary(let item): return "\(item.area.title) · \(item.displayName)"
+        case .none: return nil
+        }
+    }
+
+    var activeBody: String {
+        switch activeDocument {
+        case .chapter: return chapterBody
+        case .auxiliary: return auxiliaryBody
+        case .none: return ""
+        }
+    }
+
+    var activeCursorOffset: Int {
+        switch activeDocument {
+        case .chapter: return cursorOffset
+        case .auxiliary: return auxiliaryCursorOffset
+        case .none: return 0
+        }
+    }
+
+    var activeSelectionSnapshot: SelectionContextSnapshot? {
+        switch activeDocument {
+        case .chapter: return selectionSnapshot
+        case .auxiliary: return auxiliarySelectionSnapshot
+        case .none: return nil
+        }
+    }
+
     var hasValidSuggestTarget: Bool {
         resolvedSuggestTargetRange() != nil
     }
@@ -227,6 +334,78 @@ final class WorkspaceStore: ObservableObject {
 
     func presentError(_ title: String, _ message: String) {
         globalAlert = GlobalAlert(title: title, message: message)
+    }
+
+    func refreshRemoteModelCatalogOnce() async {
+        guard !didFetchRemoteModelsThisLaunch else { return }
+        didFetchRemoteModelsThisLaunch = true
+        await refreshRemoteModelCatalogNow()
+    }
+
+    @discardableResult
+    func refreshRemoteModelCatalogNow() async -> Int? {
+        let token = APIKeyVault.load(provider: "dzmm")
+        let custom = ai.providerID == "dzmm" ? ai.customBaseURL : nil
+        do {
+            let fetched = try await ModelCatalog.refreshDZMMModels(token: token, customBaseURL: custom)
+            remoteCatalogVersion += 1
+            return fetched.isEmpty ? nil : fetched.count
+        } catch {
+            remoteCatalogVersion += 1
+            return nil
+        }
+    }
+
+    func evaluateWindow(estimatedPromptTokens: Int) -> ContextWindowEstimate {
+        let spec = ModelCatalog.windowSpec(for: ai.model)
+        return ContextWindowEstimate(
+            estimatedPromptTokens: estimatedPromptTokens,
+            reservedOutputTokens: ai.maxTokens,
+            spec: spec
+        )
+    }
+
+    func windowEstimate(for action: CoworkerAction, draftChatMessage: String? = nil) -> ContextWindowEstimate? {
+        guard let root else { return nil }
+        if action == .chat {
+            var turns = activeChatSession?.messages ?? []
+            if let draft = draftChatMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty {
+                turns.append(ChatTurn(role: .user, content: draft))
+            }
+            let bundle = PromptAssembler.chatBundle(.init(
+                root: root,
+                targetArea: activeTargetArea ?? .chapters,
+                targetName: activeTargetName ?? "Chapter",
+                chapter: activeBody,
+                cursorOffset: activeCursorOffset,
+                chapterContextLimit: chatContextLimit,
+                steering: steering,
+                turns: turns
+            ))
+            return evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens)
+        }
+        guard let bundle = previewBundle(for: action) else { return nil }
+        return evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens)
+    }
+
+    func confirmOverWindowSend() {
+        guard let pending = pendingOverWindow else { return }
+        pendingOverWindow = nil
+        switch pending.action {
+        case .draft(let action):
+            let session = action == .continueProse ? continueSession : suggestSession
+            runAI(action: action, session: session, allowOverWindow: true)
+        case .chat(let rawText):
+            sendChatMessage(rawText, allowOverWindow: true)
+        }
+    }
+
+    func cancelOverWindowSend() {
+        guard let pending = pendingOverWindow else { return }
+        pendingOverWindow = nil
+        if case .chat(let rawText) = pending.action {
+            restoredChatDraft = rawText
+        }
     }
 
     // MARK: - Library, Open, Create, Rename & Import
@@ -302,6 +481,7 @@ final class WorkspaceStore: ObservableObject {
         let activeWasChapter = activeDocument?.isChapter == true
         let currentChapterRelPath = relativePath(of: currentChapter?.url, under: oldRoot)
         let savedCursor = cursorOffset
+        let savedAuxCursor = auxiliaryCursorOffset
 
         let newRoot = try performFolderRename(from: oldRoot, newFolderName: newName)
         do {
@@ -328,6 +508,9 @@ final class WorkspaceStore: ObservableObject {
                 let allAux = areaFiles.values.joined()
                 if let restoredAux = allAux.first(where: { $0.url.standardizedFileURL == targetAuxURL }) {
                     _ = loadAuxiliaryFile(restoredAux)
+                    let clampedAux = max(0, min(savedAuxCursor, (auxiliaryBody as NSString).length))
+                    auxiliaryCursorOffset = clampedAux
+                    pendingAuxiliaryCursorUpdate = clampedAux
                 }
             }
 
@@ -507,10 +690,15 @@ final class WorkspaceStore: ObservableObject {
         isLoadingDocument = false
         cursorOffset = 0
         selectionSnapshot = nil
+        auxiliaryCursorOffset = 0
+        auxiliarySelectionSnapshot = nil
         continueSession.reset()
         suggestSession.reset()
         steering = Steering()
         memoryProposal = nil
+        aiError = nil
+        chatError = nil
+        lastFailedChatInput = nil
         saveStatus = .idle
     }
 
@@ -588,6 +776,8 @@ final class WorkspaceStore: ObservableObject {
         if case .chapter(ch) = activeDocument { return }
         if !flushAllPendingSaves() { return }
         activeDocument = .chapter(ch)
+        continueSession.reset()
+        suggestSession.reset()
         saveStatus = chapterDirty ? .unsaved : .saved(Date())
     }
 
@@ -652,6 +842,13 @@ final class WorkspaceStore: ObservableObject {
             auxiliaryBody = content
             auxiliaryDirty = false
             isLoadingDocument = false
+
+            let endOffset = (content as NSString).length
+            auxiliaryCursorOffset = endOffset
+            pendingAuxiliaryCursorUpdate = endOffset
+            auxiliarySelectionSnapshot = nil
+            continueSession.reset()
+            suggestSession.reset()
             saveStatus = .saved(Date())
             return true
         } catch {
@@ -963,6 +1160,8 @@ final class WorkspaceStore: ObservableObject {
                 isLoadingDocument = true
                 auxiliaryBody = ""
                 isLoadingDocument = false
+                auxiliaryCursorOffset = 0
+                auxiliarySelectionSnapshot = nil
             }
             if wasActive {
                 if let ch = currentChapter {
@@ -1144,11 +1343,20 @@ final class WorkspaceStore: ObservableObject {
         let ids = Set(chatSessions.map(\.id))
         activeChatSession = ChatStore.makeNewSession(existingIDs: ids)
         aiError = nil
+        chatError = nil
+        lastFailedChatInput = nil
     }
 
     func selectChatSession(_ session: ChatSessionRecord) {
         cancelAI()
         activeChatSession = session
+        aiError = nil
+        chatError = nil
+        lastFailedChatInput = nil
+    }
+
+    func dismissChatError() {
+        chatError = nil
         aiError = nil
     }
 
@@ -1186,24 +1394,49 @@ final class WorkspaceStore: ObservableObject {
             if wasActive {
                 activeChatSession = chatSessions.first
             }
+            chatError = nil
+            lastFailedChatInput = nil
             showFeedback("Deleted chat session")
         } catch {
             presentError("Could Not Delete Chat", error.localizedDescription)
         }
     }
 
-    func sendChatMessage(_ rawText: String) {
+    func sendChatMessage(_ rawText: String, allowOverWindow: Bool = false) {
         guard let root else { return }
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard hasAPIKey else {
-            aiError = "No API key configured for \(ProviderProfile.find(ai.providerID).label). Open Settings (⌘,)."
+            let msg = "No API key configured for \(ProviderProfile.find(ai.providerID).label). Open Settings (⌘,)."
+            lastFailedChatInput = trimmed
+            aiError = msg
+            chatError = msg
+            return
+        }
+
+        // Pre-send context-window check BEFORE mutating disk session (§2.4).
+        var previewTurns = activeChatSession?.messages ?? []
+        previewTurns.append(ChatTurn(role: .user, content: trimmed))
+        let previewBundle = PromptAssembler.chatBundle(.init(
+            root: root,
+            targetArea: activeTargetArea ?? .chapters,
+            targetName: activeTargetName ?? "Chapter",
+            chapter: activeBody,
+            cursorOffset: activeCursorOffset,
+            chapterContextLimit: chatContextLimit,
+            steering: steering,
+            turns: previewTurns
+        ))
+        let estimate = evaluateWindow(estimatedPromptTokens: previewBundle.estimatedTokens)
+        if !allowOverWindow && estimate.isOverWindow {
+            pendingOverWindow = PendingOverWindowRequest(action: .chat(trimmed), estimate: estimate)
             return
         }
 
         activeAITask?.cancel()
         aiError = nil
-        busy = true
+        chatError = nil
+        lastFailedChatInput = nil
 
         var session = activeChatSession ?? ChatStore.makeNewSession(existingIDs: Set(chatSessions.map(\.id)))
         let now = Date()
@@ -1219,19 +1452,52 @@ final class WorkspaceStore: ObservableObject {
             try ChatStore.save(session, in: root)
             reloadChatSessions()
         } catch {
-            busy = false
-            aiError = "Could not persist chat: \(error.localizedDescription)"
+            let msg = "Could not persist chat: \(error.localizedDescription)"
+            aiError = msg
+            chatError = msg
+            return
+        }
+
+        executeChatCompletion(for: session, bundle: previewBundle)
+    }
+
+    func retryLastChat() {
+        guard let root, !busy else { return }
+        if let unsent = lastFailedChatInput, !unsent.isEmpty {
+            sendChatMessage(unsent, allowOverWindow: true)
+            return
+        }
+        guard let session = activeChatSession, session.messages.last?.role == .user else {
+            chatError = nil
+            aiError = nil
+            return
+        }
+        guard hasAPIKey else {
+            let msg = "No API key configured for \(ProviderProfile.find(ai.providerID).label). Open Settings (⌘,)."
+            aiError = msg
+            chatError = msg
             return
         }
 
         let bundle = PromptAssembler.chatBundle(.init(
             root: root,
-            chapter: chapterBody,
-            cursorOffset: cursorOffset,
+            targetArea: activeTargetArea ?? .chapters,
+            targetName: activeTargetName ?? "Chapter",
+            chapter: activeBody,
+            cursorOffset: activeCursorOffset,
             chapterContextLimit: chatContextLimit,
             steering: steering,
             turns: session.messages
         ))
+        activeAITask?.cancel()
+        aiError = nil
+        chatError = nil
+        executeChatCompletion(for: session, bundle: bundle)
+    }
+
+    private func executeChatCompletion(for session: ChatSessionRecord, bundle: PromptBundle) {
+        busy = true
+        isChatBusy = true
         let settings = ai
         let sessionID = session.id
 
@@ -1239,10 +1505,15 @@ final class WorkspaceStore: ObservableObject {
             guard let self else { return }
             defer {
                 self.busy = false
+                self.isChatBusy = false
                 self.activeAITask = nil
             }
             do {
-                let raw = try await self.client.complete(messages: bundle.messages, settings: settings)
+                let raw = try await self.client.complete(
+                    messages: bundle.messages,
+                    settings: settings,
+                    conversationID: "chat_\(sessionID)"
+                )
                 if Task.isCancelled { return }
                 let parsed = CoTStrip.parse(from: raw)
                 guard let currentRoot = self.root else { return }
@@ -1264,7 +1535,9 @@ final class WorkspaceStore: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
-                self.aiError = error.localizedDescription
+                let msg = error.localizedDescription
+                self.aiError = msg
+                self.chatError = msg
             }
         }
     }
@@ -1277,20 +1550,28 @@ final class WorkspaceStore: ObservableObject {
             let turns = activeChatSession?.messages ?? []
             return PromptAssembler.chatBundle(.init(
                 root: root,
-                chapter: chapterBody,
-                cursorOffset: cursorOffset,
+                targetArea: activeTargetArea ?? .chapters,
+                targetName: activeTargetName ?? "Chapter",
+                chapter: activeBody,
+                cursorOffset: activeCursorOffset,
                 chapterContextLimit: chatContextLimit,
                 steering: steering,
                 turns: turns
             ))
         }
         let session = action == .continueProse ? continueSession : suggestSession
-        let selSnap = action == .suggestOnSelection ? (selectionSnapshot ?? session.capturedSelection) : nil
-        let targetCursor = session.capturedCursorOffset ?? cursorOffset
+        let sameDoc = session.capturedDocumentURL == nil || session.capturedDocumentURL == activeDocument?.url
+        let selSnap = action == .suggestOnSelection
+            ? (activeSelectionSnapshot ?? (sameDoc ? session.capturedSelection : nil))
+            : nil
+        let targetCursor = (sameDoc ? session.capturedCursorOffset : nil) ?? activeCursorOffset
         let input = PromptAssembler.Input(
             root: root,
             action: action,
-            chapter: chapterBody,
+            targetArea: activeTargetArea ?? .chapters,
+            targetName: activeTargetName ?? "Document",
+            targetURL: activeDocument?.url,
+            chapter: activeBody,
             cursorOffset: targetCursor,
             selection: selSnap?.text,
             above: selSnap?.above ?? "",
@@ -1303,40 +1584,51 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func continueProse() {
-        guard currentChapter != nil else {
-            aiError = "Open a chapter first."
+        guard let doc = activeDocument else {
+            aiError = "Open a chapter or story file first."
             return
         }
         coworkerTab = .continueProse
         continueSession.reset()
-        continueSession.capturedCursorOffset = cursorOffset
+        continueSession.capturedDocumentURL = doc.url
+        continueSession.capturedCursorOffset = activeCursorOffset
         runAI(action: .continueProse, session: continueSession)
     }
 
     func suggestOnSelection() {
-        guard currentChapter != nil else {
-            aiError = "Open a chapter first."
+        guard let doc = activeDocument else {
+            aiError = "Open a chapter or story file first."
             return
         }
-        guard let snap = selectionSnapshot, !snap.text.isEmpty else {
-            aiError = "Highlight a passage in the chapter editor first."
+        guard let snap = activeSelectionSnapshot, !snap.text.isEmpty else {
+            aiError = "Highlight a passage in the editor first."
             return
         }
         coworkerTab = .suggestOnSelection
         suggestSession.reset()
+        suggestSession.capturedDocumentURL = doc.url
         suggestSession.capturedSelection = snap
         runAI(action: .suggestOnSelection, session: suggestSession)
     }
 
     func regenerate(for action: CoworkerAction) {
         guard action != .chat else { return }
+        guard let doc = activeDocument else {
+            aiError = "Open a chapter or story file first."
+            return
+        }
         let session = action == .continueProse ? continueSession : suggestSession
+        if session.capturedDocumentURL != doc.url {
+            session.capturedDocumentURL = doc.url
+            session.capturedCursorOffset = nil
+            session.capturedSelection = nil
+        }
         if action == .continueProse && session.capturedCursorOffset == nil {
-            session.capturedCursorOffset = cursorOffset
+            session.capturedCursorOffset = activeCursorOffset
         }
         if action == .suggestOnSelection && session.capturedSelection == nil {
-            guard let snap = selectionSnapshot, !snap.text.isEmpty else {
-                aiError = "Highlight a passage in the chapter editor first."
+            guard let snap = activeSelectionSnapshot, !snap.text.isEmpty else {
+                aiError = "Highlight a passage in the editor first."
                 return
             }
             session.capturedSelection = snap
@@ -1355,24 +1647,28 @@ final class WorkspaceStore: ObservableObject {
         activeAITask?.cancel()
         activeAITask = nil
         busy = false
+        isChatBusy = false
     }
 
-    private func runAI(action: CoworkerAction, session: DraftSession) {
+    private func runAI(action: CoworkerAction, session: DraftSession, allowOverWindow: Bool = false) {
         guard let root else { return }
         guard hasAPIKey else {
             aiError = "No API key configured for \(ProviderProfile.find(ai.providerID).label). Open Settings (⌘,)."
             return
         }
-        activeAITask?.cancel()
-        aiError = nil
-        busy = true
 
-        let targetCursor = session.capturedCursorOffset ?? cursorOffset
-        let selSnap = action == .suggestOnSelection ? (session.capturedSelection ?? selectionSnapshot) : nil
+        let sameDoc = session.capturedDocumentURL == nil || session.capturedDocumentURL == activeDocument?.url
+        let targetCursor = (sameDoc ? session.capturedCursorOffset : nil) ?? activeCursorOffset
+        let selSnap = action == .suggestOnSelection
+            ? ((sameDoc ? session.capturedSelection : nil) ?? activeSelectionSnapshot)
+            : nil
         let input = PromptAssembler.Input(
             root: root,
             action: action,
-            chapter: chapterBody,
+            targetArea: activeTargetArea ?? .chapters,
+            targetName: activeTargetName ?? "Document",
+            targetURL: activeDocument?.url,
+            chapter: activeBody,
             cursorOffset: targetCursor,
             selection: selSnap?.text,
             above: selSnap?.above ?? "",
@@ -1382,7 +1678,17 @@ final class WorkspaceStore: ObservableObject {
             priorDraftProse: session.current?.prose
         )
         let bundle = PromptAssembler.bundle(input)
+        let estimate = evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens)
+        if !allowOverWindow && estimate.isOverWindow {
+            pendingOverWindow = PendingOverWindowRequest(action: .draft(action), estimate: estimate)
+            return
+        }
+
+        activeAITask?.cancel()
+        aiError = nil
+        busy = true
         let settings = ai
+        let convID = "draft_\((activeTargetName ?? "doc").replacingOccurrences(of: " ", with: "_"))"
 
         activeAITask = Task { [weak self] in
             guard let self else { return }
@@ -1391,7 +1697,11 @@ final class WorkspaceStore: ObservableObject {
                 self.activeAITask = nil
             }
             do {
-                let raw = try await self.client.complete(messages: bundle.messages, settings: settings)
+                let raw = try await self.client.complete(
+                    messages: bundle.messages,
+                    settings: settings,
+                    conversationID: convID
+                )
                 if Task.isCancelled { return }
                 let parsed = CoTStrip.parse(from: raw)
                 session.push(action: action, prose: parsed.prose, thinking: parsed.thinking, raw: raw)
@@ -1403,85 +1713,83 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    // MARK: - Destination Actions
+    // MARK: - Destination Actions (Chapters & Story Files)
 
-    /// Changes the chapter text on behalf of the cowriter. The serial tells the editor to apply
-    /// this change through NSTextView's own edit path so it lands on the undo stack (⌘Z / ⇧⌘Z).
-    private func applyUndoableBody(_ newBody: String) {
-        undoableEditSerial += 1
-        chapterBody = newBody
+    /// Applies an AI edit to the currently open document through NSTextView's undoable path (⌘Z / ⇧⌘Z).
+    private func applyActiveDocumentEdit(newBody: String, newCursorOffset: Int) {
+        guard let doc = activeDocument else { return }
+        switch doc {
+        case .chapter:
+            undoableEditSerial += 1
+            chapterBody = newBody
+            cursorOffset = newCursorOffset
+            pendingTextCursorUpdate = newCursorOffset
+            chapterDirty = true
+            _ = saveChapterNow()
+        case .auxiliary:
+            auxiliaryUndoableEditSerial += 1
+            auxiliaryBody = newBody
+            auxiliaryCursorOffset = newCursorOffset
+            pendingAuxiliaryCursorUpdate = newCursorOffset
+            auxiliaryDirty = true
+            _ = saveAuxiliaryNow()
+        }
     }
 
     func insertContinueProse(_ text: String) {
-        guard currentChapter != nil else {
-            presentError("No Open Chapter", "Open or create a chapter before inserting text.")
+        guard let doc = activeDocument else {
+            presentError("No Open File", "Open a chapter or story file before inserting text.")
             return
         }
-        let targetOffset = coworkerTab == .continueProse
-            ? (continueSession.capturedCursorOffset ?? cursorOffset)
-            : cursorOffset
-        let res = ParagraphContext.insert(text, into: chapterBody, atUTF16Offset: targetOffset)
-        applyUndoableBody(res.updated)
-        cursorOffset = res.newCursorOffset
-        pendingTextCursorUpdate = res.newCursorOffset
+        let sameDoc = continueSession.capturedDocumentURL == nil || continueSession.capturedDocumentURL == doc.url
+        let targetOffset = (coworkerTab == .continueProse && sameDoc)
+            ? (continueSession.capturedCursorOffset ?? activeCursorOffset)
+            : activeCursorOffset
+        let res = ParagraphContext.insert(text, into: activeBody, atUTF16Offset: targetOffset)
+        applyActiveDocumentEdit(newBody: res.updated, newCursorOffset: res.newCursorOffset)
         if coworkerTab == .continueProse {
+            continueSession.capturedDocumentURL = doc.url
             continueSession.capturedCursorOffset = res.newCursorOffset
         }
-        chapterDirty = true
-        _ = saveChapterNow()
         let lc = ParagraphContext.lineAndColumn(in: res.updated, utf16Offset: res.newCursorOffset)
         showFeedback("Inserted at line \(lc.line)")
     }
 
     func replaceSelectionWithSuggest(_ text: String) {
-        guard currentChapter != nil else { return }
+        guard activeDocument != nil else { return }
         if let targetRange = resolvedSuggestTargetRange(),
-           let res = ParagraphContext.replace(range: targetRange, in: chapterBody, with: text) {
-            applyUndoableBody(res.updated)
-            cursorOffset = res.newCursorOffset
-            pendingTextCursorUpdate = res.newCursorOffset
+           let res = ParagraphContext.replace(range: targetRange, in: activeBody, with: text) {
+            applyActiveDocumentEdit(newBody: res.updated, newCursorOffset: res.newCursorOffset)
             selectionSnapshot = nil
+            auxiliarySelectionSnapshot = nil
             suggestSession.capturedSelection = nil
-            chapterDirty = true
-            _ = saveChapterNow()
             showFeedback("Replaced selected passage")
         } else {
-            // §5.3: if chapter selection is gone, fall back to insert-at-cursor.
-            let res = ParagraphContext.insert(text, into: chapterBody, atUTF16Offset: cursorOffset)
-            applyUndoableBody(res.updated)
-            cursorOffset = res.newCursorOffset
-            pendingTextCursorUpdate = res.newCursorOffset
-            chapterDirty = true
-            _ = saveChapterNow()
+            // §5.3: if selection is gone, fall back to insert-at-cursor.
+            let res = ParagraphContext.insert(text, into: activeBody, atUTF16Offset: activeCursorOffset)
+            applyActiveDocumentEdit(newBody: res.updated, newCursorOffset: res.newCursorOffset)
             showFeedback("Target passage changed — inserted at cursor")
         }
     }
 
     func insertAfterSelectionWithSuggest(_ text: String) {
-        guard currentChapter != nil else { return }
-        let fallbackOffset = cursorOffset
+        guard activeDocument != nil else { return }
+        let fallbackOffset = activeCursorOffset
         if let targetRange = resolvedSuggestTargetRange(),
-           let res = ParagraphContext.insertAfter(range: targetRange, in: chapterBody, text: text) {
-            applyUndoableBody(res.updated)
-            cursorOffset = res.newCursorOffset
-            pendingTextCursorUpdate = res.newCursorOffset
-            chapterDirty = true
-            _ = saveChapterNow()
+           let res = ParagraphContext.insertAfter(range: targetRange, in: activeBody, text: text) {
+            applyActiveDocumentEdit(newBody: res.updated, newCursorOffset: res.newCursorOffset)
             showFeedback("Inserted suggestion after selection")
         } else {
-            let res = ParagraphContext.insert(text, into: chapterBody, atUTF16Offset: fallbackOffset)
-            applyUndoableBody(res.updated)
-            cursorOffset = res.newCursorOffset
-            pendingTextCursorUpdate = res.newCursorOffset
-            chapterDirty = true
-            _ = saveChapterNow()
+            let res = ParagraphContext.insert(text, into: activeBody, atUTF16Offset: fallbackOffset)
+            applyActiveDocumentEdit(newBody: res.updated, newCursorOffset: res.newCursorOffset)
             showFeedback("Inserted suggestion at cursor")
         }
     }
 
     private func resolvedSuggestTargetRange() -> NSRange? {
-        let ns = chapterBody as NSString
-        if let cap = suggestSession.capturedSelection {
+        let ns = activeBody as NSString
+        let sameDoc = suggestSession.capturedDocumentURL == nil || suggestSession.capturedDocumentURL == activeDocument?.url
+        if sameDoc, let cap = suggestSession.capturedSelection {
             let r = cap.range
             if r.location != NSNotFound,
                r.location >= 0,
@@ -1490,7 +1798,7 @@ final class WorkspaceStore: ObservableObject {
                 return r
             }
         }
-        if let live = selectionSnapshot, !live.text.isEmpty {
+        if let live = activeSelectionSnapshot, !live.text.isEmpty {
             let r = live.range
             if r.location != NSNotFound,
                r.location >= 0,
@@ -1503,12 +1811,18 @@ final class WorkspaceStore: ObservableObject {
 
     func stashNotes(_ text: String) {
         guard let root else { return }
+        if currentAuxiliary?.url.lastPathComponent == "suggestions.md" && currentAuxiliary?.area == .notes && auxiliaryDirty {
+            _ = saveAuxiliaryNow()
+        }
         do {
             try FileAppend.append(project: root, relativePath: "notes/suggestions.md", header: stamp(), body: text)
             reloadAllIndices()
-            if currentAuxiliary?.url.lastPathComponent == "suggestions.md" && currentAuxiliary?.area == .notes {
-                auxiliaryBody = (try? String(contentsOf: currentAuxiliary!.url, encoding: .utf8)) ?? auxiliaryBody
+            if currentAuxiliary?.url.lastPathComponent == "suggestions.md" && currentAuxiliary?.area == .notes,
+               let reloaded = try? String(contentsOf: currentAuxiliary!.url, encoding: .utf8) {
+                auxiliaryUndoableEditSerial += 1
+                auxiliaryBody = reloaded
                 auxiliaryDirty = false
+                saveStatus = .saved(Date())
             }
             showFeedback("Saved to notes/suggestions.md")
         } catch {
@@ -1520,12 +1834,18 @@ final class WorkspaceStore: ObservableObject {
     func stashInspiration(_ text: String, from action: CoworkerAction) {
         guard action.allowsInspiration else { return }
         guard let root else { return }
+        if currentAuxiliary?.url.lastPathComponent == "bank.md" && currentAuxiliary?.area == .inspiration && auxiliaryDirty {
+            _ = saveAuxiliaryNow()
+        }
         do {
             try FileAppend.append(project: root, relativePath: "inspiration/bank.md", header: stamp(), body: text)
             reloadAllIndices()
-            if currentAuxiliary?.url.lastPathComponent == "bank.md" && currentAuxiliary?.area == .inspiration {
-                auxiliaryBody = (try? String(contentsOf: currentAuxiliary!.url, encoding: .utf8)) ?? auxiliaryBody
+            if currentAuxiliary?.url.lastPathComponent == "bank.md" && currentAuxiliary?.area == .inspiration,
+               let reloaded = try? String(contentsOf: currentAuxiliary!.url, encoding: .utf8) {
+                auxiliaryUndoableEditSerial += 1
+                auxiliaryBody = reloaded
                 auxiliaryDirty = false
+                saveStatus = .saved(Date())
             }
             showFeedback("Saved to inspiration/bank.md")
         } catch {
@@ -1551,11 +1871,26 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    func updateAuxiliaryEditorState(cursorOffset: Int, selectionRange: NSRange?) {
+        self.auxiliaryCursorOffset = cursorOffset
+        if let range = selectionRange, range.length > 0,
+           let ctx = ParagraphContext.around(full: auxiliaryBody, nsRange: range) {
+            auxiliarySelectionSnapshot = SelectionContextSnapshot(
+                range: range,
+                text: ctx.text,
+                above: ctx.above,
+                below: ctx.below
+            )
+        } else {
+            auxiliarySelectionSnapshot = nil
+        }
+    }
+
     private func stamp() -> String {
-        let ch = currentChapter?.title ?? "—"
+        let label = activeTargetBadgeLabel ?? currentChapter?.title ?? "—"
         let df = ISO8601DateFormatter()
         df.formatOptions = [.withInternetDateTime]
-        return "## \(df.string(from: Date())) · \(ch)"
+        return "## \(df.string(from: Date())) · \(label)"
     }
 
     func showFeedback(_ message: String) {

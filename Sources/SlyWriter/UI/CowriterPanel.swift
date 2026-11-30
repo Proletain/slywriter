@@ -26,8 +26,8 @@ struct CowriterPanel: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if ws.currentChapter == nil {
-                            noChapterCard
+                        if ws.activeDocument == nil {
+                            noDocumentCard
                         } else {
                             targetContextCard
                             steeringSection
@@ -99,14 +99,25 @@ struct CowriterPanel: View {
 
     @ViewBuilder
     private var targetContextCard: some View {
+        let sameDoc = session.capturedDocumentURL == nil || session.capturedDocumentURL == ws.activeDocument?.url
+        let badge = ws.activeTargetBadgeLabel ?? "Active File"
+        let isAux = ws.activeDocument?.isChapter == false
+
         if activeTab == .continueProse {
-            let offset = session.capturedCursorOffset ?? ws.cursorOffset
-            let lc = ParagraphContext.lineAndColumn(in: ws.chapterBody, utf16Offset: offset)
+            let offset = (sameDoc ? session.capturedCursorOffset : nil) ?? ws.activeCursorOffset
+            let lc = ParagraphContext.lineAndColumn(in: ws.activeBody, utf16Offset: offset)
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: 6) {
                     Label("Cursor Target", systemImage: "cursorarrow.rays")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                    Text(badge)
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill((isAux ? Color.orange : Color.accentColor).opacity(0.14)))
+                        .foregroundStyle(isAux ? Color.orange : Color.accentColor)
+                        .lineLimit(1)
                     Spacer()
                     Text("Ln \(lc.line), Col \(lc.column)")
                         .font(.caption2.monospacedDigit())
@@ -121,12 +132,19 @@ struct CowriterPanel: View {
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
         } else {
-            let snap = ws.selectionSnapshot ?? session.capturedSelection
+            let snap = ws.activeSelectionSnapshot ?? (sameDoc ? session.capturedSelection : nil)
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: 6) {
                     Label("Selected Passage", systemImage: "text.quote")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                    Text(badge)
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill((isAux ? Color.orange : Color.accentColor).opacity(0.14)))
+                        .foregroundStyle(isAux ? Color.orange : Color.accentColor)
+                        .lineLimit(1)
                     Spacer()
                     if snap != nil {
                         Button(showContextDetail ? "Hide Context" : "Show Above/Below") {
@@ -159,7 +177,7 @@ struct CowriterPanel: View {
                         }
                     }
                 } else {
-                    Text("Highlight a passage in the chapter editor to target Suggest here.")
+                    Text("Highlight a passage in the open chapter or story file to target Suggest here.")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
@@ -170,8 +188,8 @@ struct CowriterPanel: View {
     }
 
     private func cursorSnippetPreview(offset: Int) -> String {
-        let ns = ws.chapterBody as NSString
-        guard ns.length > 0 else { return "Empty chapter — generation starts at beginning." }
+        let ns = ws.activeBody as NSString
+        guard ns.length > 0 else { return "Empty file — generation starts at beginning." }
         let clamped = max(0, min(offset, ns.length))
         let start = max(0, clamped - 70)
         let end = min(ns.length, clamped + 45)
@@ -240,6 +258,8 @@ struct CowriterPanel: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(ws.currentChapter == nil)
+                    .help(ws.currentChapter == nil ? "Open a chapter to pin scene-specific steering." : "Save steering to scene/<chapter>.scene.md")
                 }
             }
             .padding(.top, 6)
@@ -258,7 +278,8 @@ struct CowriterPanel: View {
     // MARK: - Primary Action Controls
 
     private var actionControlsBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let estimate = ws.windowEstimate(for: activeTab)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 if activeTab == .continueProse {
                     Button {
@@ -277,7 +298,7 @@ struct CowriterPanel: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(ws.busy || (ws.selectionSnapshot?.text.isEmpty ?? true))
+                    .disabled(ws.busy || (ws.activeSelectionSnapshot?.text.isEmpty ?? true))
                 }
 
                 Button {
@@ -287,6 +308,20 @@ struct CowriterPanel: View {
                 }
                 .buttonStyle(.bordered)
                 .help("Preview assembled prompt & token estimate")
+            }
+
+            if let estimate {
+                HStack(spacing: 5) {
+                    if estimate.isOverWindow {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                    Text(estimate.badgeText)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(estimate.isOverWindow ? .orange : .secondary)
+                    Spacer()
+                }
             }
 
             if ws.busy {
@@ -356,8 +391,8 @@ struct CowriterPanel: View {
                     .foregroundStyle(.secondary)
                 Text(
                     activeTab == .continueProse
-                    ? "Drafts appear here without changing your chapter until you click Insert, → Notes, or → Inspiration."
-                    : "Alternatives appear here without changing your chapter until you click Replace, Insert After, or → Notes."
+                    ? "Drafts appear here without changing your open file until you click Insert, → Notes, or → Inspiration."
+                    : "Alternatives appear here without changing your open file until you click Replace, Insert After, or → Notes."
                 )
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -457,7 +492,7 @@ struct CowriterPanel: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .help("\(scope.chipLabel) — inserts at your chapter cursor.")
+                .help("\(scope.chipLabel) — inserts at your cursor in \(ws.activeTargetName ?? "the open file").")
 
                 Button("→ Notes") {
                     applyDestination(targetText, .notes)
@@ -477,8 +512,8 @@ struct CowriterPanel: View {
         } else {
             let hasTarget = ws.hasValidSuggestTarget
             let fallbackHint = hasTarget
-                ? "Targets the selected passage in your chapter."
-                : "Original chapter selection changed — will insert at your cursor instead."
+                ? "Targets the selected passage in \(ws.activeTargetName ?? "the open file")."
+                : "Original selection changed — will insert at your cursor instead."
 
             HStack(spacing: 6) {
                 Button {
@@ -597,11 +632,11 @@ struct CowriterPanel: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
     }
 
-    private var noChapterCard: some View {
+    private var noDocumentCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Open a Chapter")
+            Text("Open a File")
                 .font(.headline)
-            Text("Select or create a chapter in chapters/ to run Continue or Suggest against your manuscript.")
+            Text("Select or create a chapter or story file (such as Worldbook lore, Notes, or Style) in the Navigator to use Continue or Suggest.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if ws.currentChapter == nil {

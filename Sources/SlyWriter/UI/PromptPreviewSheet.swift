@@ -7,16 +7,23 @@ struct PromptPreviewSheet: View {
 
     var body: some View {
         let bundle = ws.previewBundle(for: action)
+        let estimate = bundle.map { ws.evaluateWindow(estimatedPromptTokens: $0.estimatedTokens) }
+
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Prompt Preview · \(action.title)")
                         .font(.title3.bold())
-                    if let bundle {
+                    if let bundle, let estimate {
                         HStack(spacing: 10) {
-                            Text("~\(bundle.estimatedTokens) estimated tokens")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            Text(estimate.badgeText)
+                                .font(.caption.monospacedDigit().weight(estimate.isOverWindow ? .semibold : .regular))
+                                .foregroundStyle(estimate.isOverWindow ? .orange : .secondary)
+                            if ws.ai.maxTokens > 0 {
+                                Text("max_tokens: \(ws.ai.maxTokens.formatted())")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                             if !bundle.matchedLorebookTitles.isEmpty {
                                 Text("Lorebook hits: \(bundle.matchedLorebookTitles.joined(separator: ", "))")
                                     .font(.caption)
@@ -32,6 +39,18 @@ struct PromptPreviewSheet: View {
                 Spacer()
                 Button("Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+            }
+
+            if let estimate, estimate.isOverWindow {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(estimate.warningDetail.replacingOccurrences(of: "\n\n", with: " "))
+                        .font(.caption)
+                    Spacer()
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
             }
 
             Divider()
@@ -55,11 +74,11 @@ struct PromptPreviewSheet: View {
                     }
                 }
             } else {
-                Text("Open a project and chapter to preview the prompt.")
+                Text("Open a project and file to preview the prompt.")
                     .foregroundStyle(.secondary)
             }
         }
         .padding()
-        .frame(minWidth: 640, minHeight: 500)
+        .frame(minWidth: 660, minHeight: 520)
     }
 }
