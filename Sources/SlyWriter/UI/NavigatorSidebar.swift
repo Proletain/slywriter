@@ -126,25 +126,59 @@ struct NavigatorSidebar: View {
     }
 
     private func header(project: NovelProject) -> some View {
-        HStack(spacing: 6) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(project.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(project.root.lastPathComponent)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Button {
+                    ws.showRenameOpenNovelSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(project.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Image(systemName: "pencil")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Click to rename novel folder")
+                .contextMenu {
+                    Button("Rename Novel…") { ws.showRenameOpenNovelSheet = true }
+                    Button("Reveal in Finder") { ws.revealInFinder(project.root) }
+                }
+
+                Spacer()
+
+                Button {
+                    ws.newChapter()
+                } label: {
+                    Label("New Chapter", systemImage: "plus")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Create next chapter in chapters/")
             }
-            Spacer()
-            Button {
-                ws.newChapter()
-            } label: {
-                Label("New Chapter", systemImage: "plus")
-                    .labelStyle(.iconOnly)
+
+            if ws.isCurrentProjectOutsideLibrary {
+                HStack(spacing: 6) {
+                    Image(systemName: "tray.and.arrow.down")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text("Outside library")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Import…") {
+                        ws.showImportSheet = true
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.link)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.1)))
             }
-            .buttonStyle(.borderless)
-            .help("Create next chapter in chapters/")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -163,7 +197,13 @@ struct NavigatorSidebar: View {
             }
             .padding(.horizontal, 12)
 
-            if ws.chapters.isEmpty {
+            if let listErr = ws.chapterListError {
+                Label(listErr, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+            } else if ws.chapters.isEmpty {
                 Button {
                     ws.newChapter()
                 } label: {

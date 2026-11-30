@@ -22,7 +22,7 @@ struct SettingsPane: View {
                     Button("Reset") { ws.libraryRoot = NovelLibrary.defaultRoot }
                         .disabled(ws.libraryRoot.standardizedFileURL == NovelLibrary.defaultRoot.standardizedFileURL)
                 }
-                Text("Each sub-folder with chapters/ or project.json appears as a novel on the home screen. New sample novels are created here.")
+                Text("Default is ~/Documents/SlywriterNovels. Each sub-folder with chapters/ or project.json appears on the home screen; folder name is the novel title.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

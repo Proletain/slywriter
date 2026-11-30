@@ -3,6 +3,7 @@ import Foundation
 enum CoworkerAction: String, CaseIterable, Identifiable {
     case continueProse
     case suggestOnSelection
+    case chat
 
     var id: String { rawValue }
 
@@ -10,6 +11,15 @@ enum CoworkerAction: String, CaseIterable, Identifiable {
         switch self {
         case .continueProse: return "Continue"
         case .suggestOnSelection: return "Suggest"
+        case .chat: return "Chat"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .continueProse: return "text.append"
+        case .suggestOnSelection: return "wand.and.stars"
+        case .chat: return "bubble.left.and.bubble.right"
         }
     }
 
@@ -17,16 +27,17 @@ enum CoworkerAction: String, CaseIterable, Identifiable {
         switch self {
         case .continueProse: return "Write forward from your cursor"
         case .suggestOnSelection: return "Revise or explore alternatives for selected text"
+        case .chat: return "Discuss plot, characters, or phrasing with your cowriter"
         }
     }
 
     var allowsInspiration: Bool {
-        self == .continueProse
+        self == .continueProse || self == .chat
     }
 }
 
-struct ChatMessage: Equatable {
-    enum Role: String { case system, user, assistant }
+struct ChatMessage: Codable, Equatable {
+    enum Role: String, Codable { case system, user, assistant }
     let role: Role
     let content: String
 }

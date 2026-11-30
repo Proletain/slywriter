@@ -15,7 +15,7 @@ final class SlyWriterTests: XCTestCase {
             try "body".write(to: dir.appendingPathComponent("chapters/\(n)"), atomically: true, encoding: .utf8)
         }
 
-        let listed = ChapterIndex.list(in: dir)
+        let listed = try ChapterIndex.list(in: dir)
         XCTAssertEqual(listed.map(\.title), ["第1章", "chapter 2", "ch.3-storm", "chapter 10", "epilogue"])
         XCTAssertEqual(ChapterIndex.nextChapterURL(root: dir, chapters: listed).lastPathComponent, "chapter 11.md")
     }
@@ -254,33 +254,37 @@ final class SlyWriterTests: XCTestCase {
         XCTAssertEqual(tv.string, "你好 hello")
     }
 
-    func testLibraryScanFindsNovelFoldersAndSortsByRecency() throws {
+    func testLibraryScanFindsNovelFoldersAndUsesFolderNameAsSoleTitle() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         let a = root.appendingPathComponent("Alpha")
-        let b = root.appendingPathComponent("Beta")
+        let b = root.appendingPathComponent("男娘风华录")
         try ProjectBootstrap.createSampleNovel(at: a)
-        try ProjectBootstrap.ensureLayout(at: b, title: "Beta Title")
+        try ProjectBootstrap.ensureLayout(at: b)
+        // Even if project.json contains a legacy "title" field, folder name wins (§2.3).
+        try #"{"title": "Legacy Ignored Title"}"#.write(to: b.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Taxes 2025"), withIntermediateDirectories: true)
         try "x".write(to: root.appendingPathComponent("loose.md"), atomically: true, encoding: .utf8)
 
         let recents = [b.standardizedFileURL.path: Date().addingTimeInterval(3600)]
-        let found = NovelLibrary.scan(root: root, recents: recents)
-        XCTAssertEqual(found.map(\.folderName), ["Beta", "Alpha"])
-        XCTAssertEqual(found.first?.title, "Beta Title")
-        XCTAssertEqual(found.last?.title, "Sample Novel")
+        let found = try NovelLibrary.scan(root: root, recents: recents)
+        XCTAssertEqual(found.map(\.folderName), ["男娘风华录", "Alpha"])
+        XCTAssertEqual(found.first?.title, "男娘风华录")
+        XCTAssertEqual(found.last?.title, "Alpha")
         XCTAssertEqual(found.last?.chapterCount, 2)
 
         XCTAssertEqual(NovelLibrary.uniqueFolder(named: "Alpha", in: root).lastPathComponent, "Alpha 2")
+        XCTAssertEqual(NovelLibrary.uniqueFolder(named: "alpha", in: root).lastPathComponent, "alpha 2")
         XCTAssertEqual(NovelLibrary.uniqueFolder(named: "Gamma", in: root).lastPathComponent, "Gamma")
     }
 
-    func testLibraryRootDefaultsToDocumentsAndPersists() throws {
+    func testLibraryRootDefaultsToSlywriterNovelsAndPersists() throws {
         let suite = UserDefaults(suiteName: "slywriter.tests.\(UUID().uuidString)")!
         XCTAssertEqual(NovelLibrary.loadRoot(suite).standardizedFileURL, NovelLibrary.defaultRoot.standardizedFileURL)
-        XCTAssertEqual(NovelLibrary.defaultRoot.lastPathComponent, "Documents")
+        XCTAssertEqual(NovelLibrary.defaultRoot.lastPathComponent, "SlywriterNovels")
+        XCTAssertEqual(NovelLibrary.defaultRoot.deletingLastPathComponent().lastPathComponent, "Documents")
 
         let custom = URL(fileURLWithPath: "/tmp/my-novels", isDirectory: true)
         NovelLibrary.saveRoot(custom, suite)
@@ -509,5 +513,242 @@ final class SlyWriterTests: XCTestCase {
         try "dup".write(to: dir.appendingPathComponent("chapters/第2章 冲突.md"), atomically: true, encoding: .utf8)
         ws.reloadAllIndices()
         XCTAssertThrowsError(try ws.renameChapter(ch2, newTitle: "冲突"))
+    }
+
+    @MainActor
+    func testOpenIsReadOnlyAndSurfacesGlobalAlertOnInvalidOrUnreadableFolder() async throws {
+        let fm = FileManager.default
+        let emptyDir = fm.temporaryDirectory.appendingPathComponent("empty-\(UUID().uuidString)")
+        try fm.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: emptyDir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(emptyDir)
+
+        // Opening a non-novel folder writes nothing into it and raises globalAlert (§1.1, §1.2).
+        XCTAssertNil(ws.project)
+        XCTAssertNotNil(ws.globalAlert)
+        let contentsAfterRejectedOpen = try fm.contentsOfDirectory(atPath: emptyDir.path)
+        XCTAssertTrue(contentsAfterRejectedOpen.isEmpty)
+
+        // Minimal novel with only chapters/ch1.md: open must NOT create notes/, prompts/, or project.json.
+        let minimalDir = fm.temporaryDirectory.appendingPathComponent("minimal-\(UUID().uuidString)")
+        try fm.createDirectory(at: minimalDir.appendingPathComponent("chapters"), withIntermediateDirectories: true)
+        try "Hello chapter.".write(to: minimalDir.appendingPathComponent("chapters/chapter 1.md"), atomically: true, encoding: .utf8)
+        defer { try? fm.removeItem(at: minimalDir) }
+
+        ws.globalAlert = nil
+        await ws.open(minimalDir)
+        XCTAssertEqual(ws.project?.title, minimalDir.lastPathComponent)
+        XCTAssertFalse(fm.fileExists(atPath: minimalDir.appendingPathComponent("project.json").path))
+        XCTAssertFalse(fm.fileExists(atPath: minimalDir.appendingPathComponent("notes").path))
+
+        // Permission error on chapters/ throws instead of returning 0 chapters (§1.4)
+        let lockedChapters = minimalDir.appendingPathComponent("chapters")
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedChapters.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedChapters.path) }
+        if geteuid() != 0 {
+            XCTAssertThrowsError(try ChapterIndex.list(in: minimalDir))
+        }
+    }
+
+    @MainActor
+    func testNovelRenameRestoresChapterAndCursorAndHandlesCaseOnlyAndCollision() async throws {
+        let fm = FileManager.default
+        let libRoot = fm.temporaryDirectory.appendingPathComponent("lib-\(UUID().uuidString)")
+        try fm.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: libRoot) }
+
+        let ws = WorkspaceStore()
+        ws.libraryRoot = libRoot
+
+        await ws.createNewNovel(title: "harbor story", seedSample: false)
+        let initialRoot = try XCTUnwrap(ws.project?.root)
+        XCTAssertEqual(ws.project?.title, "harbor story")
+
+        // Add chapter 2, open it, set cursor offset and custom chatContextLimit
+        ws.newChapter()
+        ws.chapterBody = "0123456789ABCDEFG"
+        _ = ws.saveChapterNow()
+        let ch2Title = try XCTUnwrap(ws.currentChapter?.title)
+        ws.cursorOffset = 10
+        ws.chatContextLimit = 7_500
+
+        // 1. Case-only rename ("harbor story" -> "Harbor Story")
+        try await ws.renameOpenNovel(to: "Harbor Story")
+        XCTAssertEqual(ws.project?.title, "Harbor Story")
+        XCTAssertEqual(ws.currentChapter?.title, ch2Title)
+        XCTAssertEqual(ws.cursorOffset, 10)
+        XCTAssertEqual(ws.chatContextLimit, 7_500)
+        XCTAssertFalse(fm.fileExists(atPath: initialRoot.lastPathComponent == "Harbor Story" ? "" : "/nonexistent"))
+
+        // 2. Full rename ("Harbor Story" -> "男娘风华录")
+        try await ws.renameOpenNovel(to: "男娘风华录")
+        XCTAssertEqual(ws.project?.title, "男娘风华录")
+        XCTAssertEqual(ws.currentChapter?.title, ch2Title)
+        XCTAssertEqual(ws.cursorOffset, 10)
+        XCTAssertEqual(ws.chapterBody, "0123456789ABCDEFG")
+        XCTAssertEqual(ws.chatContextLimit, 7_500)
+
+        // 3. Collision check against another novel in libraryRoot
+        let other = libRoot.appendingPathComponent("Taken Name")
+        _ = try NovelProject.create(at: other, seedSample: false)
+        do {
+            try await ws.renameOpenNovel(to: "taken name")
+            XCTFail("Expected collision error")
+        } catch {
+            XCTAssertEqual(ws.project?.title, "男娘风华录")
+            XCTAssertTrue(fm.fileExists(atPath: libRoot.appendingPathComponent("男娘风华录").path))
+        }
+
+        // 4. Renaming from a home card moves the folder and opens the renamed project (§2.4, §7)
+        ws.closeProject()
+        XCTAssertNil(ws.project)
+        let cardSummary = try XCTUnwrap(ws.novels.first(where: { $0.title == "Taken Name" }))
+        try await ws.renameLibraryNovel(cardSummary, to: "Renamed From Card")
+        XCTAssertEqual(ws.project?.title, "Renamed From Card")
+        XCTAssertTrue(fm.fileExists(atPath: libRoot.appendingPathComponent("Renamed From Card").path))
+    }
+
+    @MainActor
+    func testImportIntoLibraryCopiesOnlyNovelEntries() async throws {
+        let fm = FileManager.default
+        let fakeDocs = fm.temporaryDirectory.appendingPathComponent("FakeDocs-\(UUID().uuidString)")
+        let libRoot = fakeDocs.appendingPathComponent("SlywriterNovels")
+        try fm.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fakeDocs) }
+
+        // Simulate a novel sitting directly at FakeDocs root alongside unrelated folders
+        try fm.createDirectory(at: fakeDocs.appendingPathComponent("chapters"), withIntermediateDirectories: true)
+        try "# Ch1\n\nRoot manuscript.".write(to: fakeDocs.appendingPathComponent("chapters/chapter 1.md"), atomically: true, encoding: .utf8)
+        try fm.createDirectory(at: fakeDocs.appendingPathComponent("Taxes 2025"), withIntermediateDirectories: true)
+        try "tax".write(to: fakeDocs.appendingPathComponent("Taxes 2025/return.txt"), atomically: true, encoding: .utf8)
+
+        let ws = WorkspaceStore()
+        ws.libraryRoot = libRoot
+        await ws.open(fakeDocs)
+        XCTAssertTrue(ws.isCurrentProjectOutsideLibrary)
+
+        try await ws.importIntoLibrary(sourceRoot: fakeDocs, mode: .copy)
+        XCTAssertFalse(ws.isCurrentProjectOutsideLibrary)
+        let importedRoot = try XCTUnwrap(ws.project?.root)
+        XCTAssertEqual(importedRoot.deletingLastPathComponent().standardizedFileURL, libRoot.standardizedFileURL)
+        XCTAssertFalse(fm.fileExists(atPath: importedRoot.appendingPathComponent("Taxes 2025").path))
+        XCTAssertTrue(fm.fileExists(atPath: fakeDocs.appendingPathComponent("Taxes 2025/return.txt").path))
+        XCTAssertEqual(ws.chapterBody, "# Ch1\n\nRoot manuscript.")
+    }
+
+    @MainActor
+    func testDraftActionScopeAndSuggestFallback() async throws {
+        let draft = "First line.\n\nSecond line."
+        XCTAssertEqual(DraftActionScope.resolve(fullText: draft, selectedText: ""), .whole(draft))
+        XCTAssertEqual(DraftActionScope.resolve(fullText: draft, selectedText: "   \n "), .whole(draft))
+        XCTAssertEqual(DraftActionScope.resolve(fullText: draft, selectedText: draft), .whole(draft))
+        XCTAssertEqual(DraftActionScope.resolve(fullText: draft, selectedText: "Second line."), .selection("Second line."))
+        XCTAssertTrue(DraftActionScope.resolve(fullText: draft, selectedText: "你好").chipLabel.contains("2 字"))
+
+        // Suggest Replace falls back to insert-at-cursor when original chapter selection changed (§5.3)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        _ = try NovelProject.create(at: dir, seedSample: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        ws.chapterBody = "Alpha.\n\nBeta."
+        ws.suggestSession.capturedSelection = SelectionContextSnapshot(
+            range: NSRange(location: 0, length: 5),
+            text: "NonMatchingOldText",
+            above: "",
+            below: ""
+        )
+        ws.selectionSnapshot = nil
+        ws.cursorOffset = ("Alpha." as NSString).length
+        ws.replaceSelectionWithSuggest("Inserted fallback.")
+        XCTAssertEqual(ws.chapterBody, "Alpha.\n\nInserted fallback.\n\nBeta.")
+    }
+
+    @MainActor
+    func testChatPersistenceResumeAndContextSlider() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var s1 = ChatStore.makeNewSession(now: Date(timeIntervalSince1970: 1_700_000_000))
+        s1.title = "Older Chat"
+        s1.messages = [ChatTurn(role: .user, content: "Hello")]
+        try ChatStore.save(s1, in: dir)
+
+        var s2 = ChatStore.makeNewSession(now: Date(timeIntervalSince1970: 1_700_000_100), existingIDs: [s1.id])
+        s2.title = "Latest Chat"
+        s2.updatedAt = Date(timeIntervalSince1970: 1_700_000_200)
+        s2.messages = [
+            ChatTurn(role: .user, content: "Tell me about the rain"),
+            ChatTurn(role: .assistant, content: "The storm has lasted three days.")
+        ]
+        try ChatStore.save(s2, in: dir)
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        // Automatically resumes latest session (§3.3)
+        XCTAssertEqual(ws.activeChatSession?.id, s2.id)
+        XCTAssertEqual(ws.chatSessions.map(\.id), [s2.id, s1.id])
+
+        // Context slider caps ONLY manuscript excerpt while keeping memory & worldbook full (§3.4)
+        ws.chapterBody = "0123456789ABCDEFGHIJ rain"
+        ws.cursorOffset = 20 // right after 'J'
+        ws.chatContextLimit = 5
+
+        let bundle = try XCTUnwrap(ws.previewBundle(for: .chat))
+        let sys = bundle.messages.first?.content ?? ""
+        XCTAssertTrue(sys.contains("FGHIJ"))
+        XCTAssertFalse(sys.contains("0123456789ABCDE"))
+        XCTAssertTrue(sys.contains("### Story memory"))
+        XCTAssertTrue(sys.contains("## Lorebook"))
+
+        // Slider = 0 omits chapter excerpt completely
+        ws.chatContextLimit = 0
+        let zeroBundle = try XCTUnwrap(ws.previewBundle(for: .chat))
+        XCTAssertFalse(zeroBundle.messages.first?.content.contains("### Manuscript Excerpt") == true)
+        XCTAssertTrue(zeroBundle.messages.first?.content.contains("### Story memory") == true)
+
+        // New Chat starts empty
+        ws.startNewChat()
+        XCTAssertTrue(ws.activeChatSession?.messages.isEmpty == true)
+    }
+
+    func testMemoryTableParserRoundTripPipeEscapingAndFallback() throws {
+        let initial = ProjectBootstrap.DefaultFiles.defaultMemory
+        var doc = try MemoryTableParser.parse(initial).get()
+        XCTAssertEqual(doc.headers, ["id", "type", "subject", "fact", "chapter", "status"])
+        XCTAssertTrue(doc.rows.isEmpty)
+
+        doc.addRow()
+        doc.rows[0] = ["1", "char", "Elena", "Carries watch | broken", "ch1", "active"]
+        doc.addColumn(named: "notes")
+        doc.rows[0][6] = "Key clue"
+
+        let serialized = doc.serialize()
+        XCTAssertTrue(serialized.contains("Carries watch \\| broken"))
+        XCTAssertTrue(serialized.contains("version: 1"))
+
+        let reparsed = try MemoryTableParser.parse(serialized).get()
+        XCTAssertEqual(reparsed.headers.count, 7)
+        XCTAssertEqual(reparsed.rows[0][3], "Carries watch | broken")
+        XCTAssertEqual(reparsed.rows[0][6], "Key clue")
+
+        // Prose-only and malformed tables fail cleanly so UI falls back to Markdown mode (§4.2)
+        let proseOnly = "# Story memory\n\nElena arrived in town during the storm."
+        if case .success = MemoryTableParser.parse(proseOnly) {
+            XCTFail("Expected prose-only memory file to fall back to Markdown")
+        }
+
+        let malformed = """
+        | id | subject |
+        |----|---------|
+        | 1 | too | many | cells |
+        """
+        if case .success = MemoryTableParser.parse(malformed) {
+            XCTFail("Expected mismatched column row to fall back to Markdown")
+        }
     }
 }

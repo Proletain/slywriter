@@ -122,10 +122,18 @@ enum ChapterIndex {
         return hasValue ? (total + section + current) : nil
     }
 
-    static func list(in root: URL) -> [Chapter] {
+    /// Lists chapters in `root/chapters/`, throwing on permission or I/O errors (§1.4).
+    static func list(in root: URL) throws -> [Chapter] {
+        let fm = FileManager.default
+        _ = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+
         let dir = root.appendingPathComponent("chapters", isDirectory: true)
-        guard let urls = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-        else { return [] }
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            return []
+        }
+
+        let urls = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         return urls
             .filter { ["md", "txt"].contains($0.pathExtension.lowercased()) }
             .map(Chapter.init)

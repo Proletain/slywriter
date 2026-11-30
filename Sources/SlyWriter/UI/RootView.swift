@@ -24,41 +24,58 @@ struct RootView: View {
         GeometryReader { geo in
             let totalWidth = geo.size.width
             let layout = computeLayout(totalWidth: totalWidth)
-            if ws.project == nil {
-                HomeView()
-            } else {
-            HStack(spacing: 0) {
-                if layout.showNav {
-                    NavigatorSidebar()
-                        .frame(width: layout.navWidth)
-                    PaneResizeHandle(
-                        edge: .leading,
-                        currentWidth: layout.navWidth,
-                        minWidth: minNavWidth,
-                        maxWidth: min(maxNavWidth, max(minNavWidth, totalWidth - minEditorWidth - (layout.showCowriter ? layout.cowriterWidth : 0))),
-                        idealWidth: idealNavWidth,
-                        onDraggingChanged: { isDraggingPane = $0 },
-                        onWidthChange: { storedNavWidth = Double($0) }
-                    )
+            ZStack(alignment: .bottom) {
+                if ws.project == nil {
+                    HomeView()
+                } else {
+                    HStack(spacing: 0) {
+                        if layout.showNav {
+                            NavigatorSidebar()
+                                .frame(width: layout.navWidth)
+                            PaneResizeHandle(
+                                edge: .leading,
+                                currentWidth: layout.navWidth,
+                                minWidth: minNavWidth,
+                                maxWidth: min(maxNavWidth, max(minNavWidth, totalWidth - minEditorWidth - (layout.showCowriter ? layout.cowriterWidth : 0))),
+                                idealWidth: idealNavWidth,
+                                onDraggingChanged: { isDraggingPane = $0 },
+                                onWidthChange: { storedNavWidth = Double($0) }
+                            )
+                        }
+
+                        EditorWorkspaceView()
+                            .frame(minWidth: minEditorWidth, maxWidth: .infinity, maxHeight: .infinity)
+
+                        if layout.showCowriter {
+                            PaneResizeHandle(
+                                edge: .trailing,
+                                currentWidth: layout.cowriterWidth,
+                                minWidth: minCowriterWidth,
+                                maxWidth: min(maxCowriterWidth, max(minCowriterWidth, totalWidth - minEditorWidth - (layout.showNav ? layout.navWidth : 0))),
+                                idealWidth: idealCowriterWidth,
+                                onDraggingChanged: { isDraggingPane = $0 },
+                                onWidthChange: { storedCowriterWidth = Double($0) }
+                            )
+                            CowriterPanel()
+                                .frame(width: layout.cowriterWidth)
+                        }
+                    }
                 }
 
-                EditorWorkspaceView()
-                    .frame(minWidth: minEditorWidth, maxWidth: .infinity, maxHeight: .infinity)
-
-                if layout.showCowriter {
-                    PaneResizeHandle(
-                        edge: .trailing,
-                        currentWidth: layout.cowriterWidth,
-                        minWidth: minCowriterWidth,
-                        maxWidth: min(maxCowriterWidth, max(minCowriterWidth, totalWidth - minEditorWidth - (layout.showNav ? layout.navWidth : 0))),
-                        idealWidth: idealCowriterWidth,
-                        onDraggingChanged: { isDraggingPane = $0 },
-                        onWidthChange: { storedCowriterWidth = Double($0) }
-                    )
-                    CowriterPanel()
-                        .frame(width: layout.cowriterWidth)
+                // Surface status feedback even on HomeView or when Cowriter is hidden (§1.2).
+                if let toast = ws.actionFeedback, (ws.project == nil || !layout.showCowriter) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(toast)
+                            .font(.caption.weight(.medium))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(radius: 4, y: 2)
+                    .padding(.bottom, 16)
                 }
-            }
             }
         }
         .toolbar {
@@ -108,6 +125,25 @@ struct RootView: View {
         .sheet(isPresented: $ws.showMemorySheet) {
             MemoryEditor()
                 .environmentObject(ws)
+        }
+        .sheet(isPresented: $ws.showRenameOpenNovelSheet) {
+            if let proj = ws.project {
+                RenameNovelDialog(subject: .openProject(currentName: proj.title))
+                    .environmentObject(ws)
+            }
+        }
+        .sheet(isPresented: $ws.showImportSheet) {
+            if let proj = ws.project {
+                ImportNovelDialog(sourceRoot: proj.root)
+                    .environmentObject(ws)
+            }
+        }
+        .alert(item: $ws.globalAlert) { alert in
+            Alert(
+                title: Text(alert.title),
+                message: Text(alert.message),
+                dismissButton: .default(Text("OK"))
+            )
         }
         .alert(item: $ws.pendingSwitch) { req in
             Alert(
@@ -166,8 +202,6 @@ struct RootView: View {
         var wantNav = showNavigator
         var wantCowriter = showCowriter
 
-        // Protect minimum center editor width (C2: responsive narrow-window rules);
-        // suspend auto-collapse while user is actively dragging a divider.
         if !isDraggingPane {
             if wantNav && wantCowriter && totalWidth < (minNavWidth + minEditorWidth + minCowriterWidth) {
                 if lastOpenedPane == .cowriter {
@@ -202,7 +236,7 @@ struct RootView: View {
 
     private func pickFolder() {
         Task {
-            guard let url = await FolderPicker.chooseDirectory(prompt: "Open") else { return }
+            guard let url = await FolderPicker.chooseDirectory(prompt: "Open", canCreateDirectories: false) else { return }
             await ws.open(url)
         }
     }

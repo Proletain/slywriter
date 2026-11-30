@@ -231,6 +231,7 @@ struct ChapterTextView: NSViewRepresentable {
 }
 
 enum DraftDestination {
+    case copy
     case insertAtCursor
     case replaceSelection
     case insertAfterSelection
@@ -238,9 +239,44 @@ enum DraftDestination {
     case inspiration
 }
 
+/// Resolves whether draft/reply actions apply to the highlighted selection or the whole block (§5 / D-10).
+enum DraftActionScope: Equatable {
+    case whole(String)
+    case selection(String)
+
+    var targetText: String {
+        switch self {
+        case .whole(let s), .selection(let s): return s
+        }
+    }
+
+    var isSelection: Bool {
+        if case .selection = self { return true }
+        return false
+    }
+
+    var chipLabel: String {
+        switch self {
+        case .whole:
+            return "Applies to whole draft"
+        case .selection(let s):
+            return "Applies to selection · \(TextMetrics.measure(s).display)"
+        }
+    }
+
+    static func resolve(fullText: String, selectedText: String) -> DraftActionScope {
+        let trimmedSel = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedSel.isEmpty || selectedText == fullText {
+            return .whole(fullText)
+        }
+        return .selection(selectedText)
+    }
+}
+
 struct DraftTextView: NSViewRepresentable {
     let text: String
     let action: CoworkerAction
+    var clearSelectionSerial: Int = 0
     var onSelectionTextChange: (String) -> Void
     var onPick: (String, DraftDestination) -> Void
 
@@ -269,6 +305,7 @@ struct DraftTextView: NSViewRepresentable {
         context.coordinator.view = tv
         context.coordinator.onPick = onPick
         context.coordinator.onSelectionTextChange = onSelectionTextChange
+        context.coordinator.lastClearSerial = clearSelectionSerial
         tv.menu = buildMenu(for: action, target: context.coordinator)
         return scroll
     }
@@ -283,6 +320,11 @@ struct DraftTextView: NSViewRepresentable {
         }
         if tv.string != text {
             tv.string = text
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            onSelectionTextChange("")
+        } else if context.coordinator.lastClearSerial != clearSelectionSerial {
+            context.coordinator.lastClearSerial = clearSelectionSerial
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
             onSelectionTextChange("")
         }
     }
@@ -295,15 +337,24 @@ struct DraftTextView: NSViewRepresentable {
         switch action {
         case .continueProse:
             items = [
-                ("Insert Selection at Cursor", #selector(Coord.insertAtCursor)),
-                ("Selection → Notes", #selector(Coord.notes)),
-                ("Selection → Inspiration", #selector(Coord.inspire))
+                ("Insert", #selector(Coord.insertAtCursor)),
+                ("→ Notes", #selector(Coord.notes)),
+                ("→ Inspiration", #selector(Coord.inspire)),
+                ("Copy", #selector(Coord.copyText))
             ]
         case .suggestOnSelection:
             items = [
-                ("Replace Chapter Selection", #selector(Coord.replaceSelection)),
-                ("Insert After Selection", #selector(Coord.insertAfterSelection)),
-                ("Selection → Notes", #selector(Coord.notes))
+                ("Replace", #selector(Coord.replaceSelection)),
+                ("Insert After", #selector(Coord.insertAfterSelection)),
+                ("→ Notes", #selector(Coord.notes)),
+                ("Copy", #selector(Coord.copyText))
+            ]
+        case .chat:
+            items = [
+                ("Copy", #selector(Coord.copyText)),
+                ("Insert at Cursor", #selector(Coord.insertAtCursor)),
+                ("→ Notes", #selector(Coord.notes)),
+                ("→ Inspiration", #selector(Coord.inspire))
             ]
         }
         for (title, sel) in items {
@@ -316,6 +367,7 @@ struct DraftTextView: NSViewRepresentable {
     final class Coord: NSObject, NSTextViewDelegate {
         weak var view: NSTextView?
         var lastAction: CoworkerAction
+        var lastClearSerial: Int = 0
         var onPick: ((String, DraftDestination) -> Void)?
         var onSelectionTextChange: ((String) -> Void)?
 
@@ -337,10 +389,20 @@ struct DraftTextView: NSViewRepresentable {
             return ns.substring(with: r)
         }
 
-        @objc func insertAtCursor() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .insertAtCursor) }
-        @objc func replaceSelection() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .replaceSelection) }
-        @objc func insertAfterSelection() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .insertAfterSelection) }
-        @objc func notes() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .notes) }
-        @objc func inspire() { let s = sel(); guard !s.isEmpty else { return }; onPick?(s, .inspiration) }
+        private func dispatch(_ dest: DraftDestination) {
+            guard let tv = view else { return }
+            let scope = DraftActionScope.resolve(fullText: tv.string, selectedText: sel())
+            guard !scope.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            onPick?(scope.targetText, dest)
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            onSelectionTextChange?("")
+        }
+
+        @objc func copyText() { dispatch(.copy) }
+        @objc func insertAtCursor() { dispatch(.insertAtCursor) }
+        @objc func replaceSelection() { dispatch(.replaceSelection) }
+        @objc func insertAfterSelection() { dispatch(.insertAfterSelection) }
+        @objc func notes() { dispatch(.notes) }
+        @objc func inspire() { dispatch(.inspiration) }
     }
 }

@@ -15,12 +15,15 @@ struct SlyWriterApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Chapter") { workspace.newChapter() }
-                    .keyboardShortcut("N", modifiers: [.command])
+                    .keyboardShortcut("n", modifiers: [.command])
                     .disabled(workspace.project == nil)
+
+                Button("Open Folder…") { workspace.requestOpenFolder() }
+                    .keyboardShortcut("o", modifiers: [.command])
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Save") { _ = workspace.saveActiveDocumentNow() }
-                    .keyboardShortcut("S", modifiers: [.command])
+                    .keyboardShortcut("s", modifiers: [.command])
                     .disabled(workspace.activeDocument == nil)
             }
             CommandGroup(replacing: .undoRedo) {
@@ -31,13 +34,23 @@ struct SlyWriterApp: App {
             }
             CommandMenu("Project") {
                 Button("Back to Home") { workspace.closeProject() }
-                    .keyboardShortcut("H", modifiers: [.command, .shift])
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
                     .disabled(workspace.project == nil)
+
                 Button("Open Folder…") { workspace.requestOpenFolder() }
-                    .keyboardShortcut("O", modifiers: [.command, .shift])
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Button("Rename Novel…") { workspace.showRenameOpenNovelSheet = true }
+                    .disabled(workspace.project == nil)
+
+                if workspace.isCurrentProjectOutsideLibrary {
+                    Button("Import into Library…") { workspace.showImportSheet = true }
+                }
+
                 Divider()
+
                 Button("Memory Chart…") { workspace.showMemorySheet = true }
-                    .keyboardShortcut("M", modifiers: [.command])
+                    .keyboardShortcut("m", modifiers: [.command])
                     .disabled(workspace.project == nil)
             }
             CommandGroup(after: .toolbar) {

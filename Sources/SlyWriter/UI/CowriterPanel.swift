@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct CowriterPanel: View {
@@ -7,29 +8,36 @@ struct CowriterPanel: View {
     @State private var showContextDetail = false
     @State private var showThinking = false
     @State private var draftSelection = ""
+    @State private var clearSelectionSerial = 0
 
     private var activeTab: CoworkerAction { ws.coworkerTab }
     private var session: DraftSession { ws.activeSession }
 
     var body: some View {
         VStack(spacing: 0) {
-            stackedTabSwitcher
+            horizontalTabBar
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if ws.project == nil {
-                        noProjectCard
-                    } else if ws.currentChapter == nil {
-                        noChapterCard
-                    } else {
-                        targetContextCard
-                        steeringSection
-                        actionControlsBar
-                        feedbackBanners
-                        draftSection
-                    }
+            if ws.project == nil {
+                ScrollView {
+                    noProjectCard.padding(14)
                 }
-                .padding(14)
+            } else if activeTab == .chat {
+                ChatTabView()
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if ws.currentChapter == nil {
+                            noChapterCard
+                        } else {
+                            targetContextCard
+                            steeringSection
+                            actionControlsBar
+                            feedbackBanners
+                            draftSection
+                        }
+                    }
+                    .padding(14)
+                }
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
@@ -43,61 +51,48 @@ struct CowriterPanel: View {
         }
     }
 
-    // MARK: - Vertically Stacked Tabs (F2, C8)
+    // MARK: - Equal-Width Three-Tab Row (§3.1 / D-08)
 
-    private var stackedTabSwitcher: some View {
-        VStack(spacing: 4) {
-            tabRow(.continueProse, icon: "text.append")
-            tabRow(.suggestOnSelection, icon: "wand.and.stars")
+    private var horizontalTabBar: some View {
+        HStack(spacing: 6) {
+            ForEach(CoworkerAction.allCases) { tab in
+                tabButton(tab)
+            }
         }
         .padding(10)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func tabRow(_ tab: CoworkerAction, icon: String) -> some View {
+    private func tabButton(_ tab: CoworkerAction) -> some View {
         let isSelected = ws.coworkerTab == tab
         return Button {
             ws.coworkerTab = tab
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.callout.weight(.semibold))
+            HStack(spacing: 5) {
+                Image(systemName: tab.iconName)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                    .frame(width: 20)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(tab.title)
-                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                        .foregroundStyle(.primary)
-                    Text(tab.subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if tab == .suggestOnSelection, let snap = ws.selectionSnapshot, !snap.text.isEmpty {
-                    Text("\(snap.text.count) ch")
-                        .font(.caption2.monospacedDigit())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.16)))
-                        .foregroundStyle(Color.accentColor)
-                }
+                Text(tab.title)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 7)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity)
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? Color.accentColor.opacity(0.35) : Color.secondary.opacity(0.15), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(isSelected ? Color.accentColor.opacity(0.4) : Color.secondary.opacity(0.16), lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(tab.subtitle)
+        .accessibilityLabel("\(tab.title): \(tab.subtitle)")
     }
 
     // MARK: - Context Cards
@@ -350,7 +345,7 @@ struct CowriterPanel: View {
         }
     }
 
-    // MARK: - Draft Results & Destinations
+    // MARK: - Draft Results & Single Scope-Aware Action Row (§5 / D-10)
 
     @ViewBuilder
     private var draftSection: some View {
@@ -362,7 +357,7 @@ struct CowriterPanel: View {
                 Text(
                     activeTab == .continueProse
                     ? "Drafts appear here without changing your chapter until you click Insert, → Notes, or → Inspiration."
-                    : "Alternatives appear here without changing your chapter until you click Replace Selection, Insert After, or → Notes."
+                    : "Alternatives appear here without changing your chapter until you click Replace, Insert After, or → Notes."
                 )
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -371,13 +366,19 @@ struct CowriterPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4])))
         } else if let draft = session.current {
+            let scope = DraftActionScope.resolve(fullText: draft.prose, selectedText: draftSelection)
+            let isDraftEmpty = draft.prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Stepper(
                         "Attempt \(session.index + 1) of \(session.attempts.count)",
                         value: Binding(
                             get: { session.index },
-                            set: { session.index = $0 }
+                            set: {
+                                session.index = $0
+                                clearDraftSelection()
+                            }
                         ),
                         in: 0 ... max(0, session.attempts.count - 1)
                     )
@@ -412,6 +413,7 @@ struct CowriterPanel: View {
                 DraftTextView(
                     text: draft.prose,
                     action: activeTab,
+                    clearSelectionSerial: clearSelectionSerial,
                     onSelectionTextChange: { draftSelection = $0 }
                 ) { snippet, dest in
                     applyDestination(snippet, dest)
@@ -420,17 +422,21 @@ struct CowriterPanel: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
 
-                // P3: Inline selection bar when user highlights part of the draft
-                if !draftSelection.isEmpty {
-                    selectionActionBar(snippet: draftSelection)
-                } else {
-                    Text("Tip: Highlight part of the draft for cherry-pick actions, or use buttons below for the whole block.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                // Scope chip + single scope-aware action row (§5.2)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: scope.isSelection ? "selection.pin.in.out" : "doc.plaintext")
+                            .font(.caption2)
+                            .foregroundStyle(scope.isSelection ? Color.accentColor : .secondary)
+                        Text(scope.chipLabel)
+                            .font(.caption2.weight(scope.isSelection ? .semibold : .regular))
+                            .foregroundStyle(scope.isSelection ? Color.accentColor : .secondary)
+                        Spacer()
+                    }
+                    .help("Select part of the draft to apply actions only to that selection; with nothing selected, actions apply to the whole draft.")
 
-                // Whole-result destination buttons (F6, C5)
-                wholeResultButtons(prose: draft.prose)
+                    singleActionRow(scope: scope, disabled: ws.busy || isDraftEmpty)
+                }
 
                 Divider()
 
@@ -439,79 +445,75 @@ struct CowriterPanel: View {
         }
     }
 
-    private func selectionActionBar(snippet: String) -> some View {
-        HStack(spacing: 6) {
-            Text("Selected (\(snippet.count) ch):")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-            Spacer()
-            if activeTab == .continueProse {
-                Button("Insert") { applyDestination(snippet, .insertAtCursor) }
-                Button("→ Notes") { applyDestination(snippet, .notes) }
-                Button("→ Inspiration") { applyDestination(snippet, .inspiration) }
-            } else {
-                Button("Replace") { applyDestination(snippet, .replaceSelection) }
-                Button("Insert After") { applyDestination(snippet, .insertAfterSelection) }
-                Button("→ Notes") { applyDestination(snippet, .notes) }
-            }
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.mini)
-        .padding(7)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.1)))
-    }
-
     @ViewBuilder
-    private func wholeResultButtons(prose: String) -> some View {
+    private func singleActionRow(scope: DraftActionScope, disabled: Bool) -> some View {
+        let targetText = scope.targetText
         if activeTab == .continueProse {
             HStack(spacing: 6) {
                 Button {
-                    ws.insertContinueProse(prose)
+                    applyDestination(targetText, .insertAtCursor)
                 } label: {
-                    Label("Insert at Cursor", systemImage: "text.insert")
+                    Label("Insert", systemImage: "text.insert")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .help("\(scope.chipLabel) — inserts at your chapter cursor.")
 
                 Button("→ Notes") {
-                    ws.stashNotes(prose)
+                    applyDestination(targetText, .notes)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("\(scope.chipLabel) — appends to notes/suggestions.md.")
 
                 Button("→ Inspiration") {
-                    ws.stashInspiration(prose, from: .continueProse)
+                    applyDestination(targetText, .inspiration)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("\(scope.chipLabel) — appends to inspiration/bank.md.")
             }
+            .disabled(disabled)
         } else {
+            let hasTarget = ws.hasValidSuggestTarget
+            let fallbackHint = hasTarget
+                ? "Targets the selected passage in your chapter."
+                : "Original chapter selection changed — will insert at your cursor instead."
+
             HStack(spacing: 6) {
                 Button {
-                    ws.replaceSelectionWithSuggest(prose)
+                    applyDestination(targetText, .replaceSelection)
                 } label: {
-                    Label("Replace Selection", systemImage: "arrow.triangle.swap")
+                    Label("Replace", systemImage: "arrow.triangle.swap")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .help("\(scope.chipLabel). \(fallbackHint)")
 
                 Button("Insert After") {
-                    ws.insertAfterSelectionWithSuggest(prose)
+                    applyDestination(targetText, .insertAfterSelection)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("\(scope.chipLabel). \(fallbackHint)")
 
                 Button("→ Notes") {
-                    ws.stashNotes(prose)
+                    applyDestination(targetText, .notes)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("\(scope.chipLabel) — appends to notes/suggestions.md.")
             }
+            .disabled(disabled)
         }
     }
 
     private func applyDestination(_ snippet: String, _ dest: DraftDestination) {
         switch dest {
+        case .copy:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(snippet, forType: .string)
+            ws.showFeedback("Copied to clipboard")
         case .insertAtCursor:
             ws.insertContinueProse(snippet)
         case .replaceSelection:
@@ -523,6 +525,12 @@ struct CowriterPanel: View {
         case .inspiration:
             ws.stashInspiration(snippet, from: activeTab)
         }
+        clearDraftSelection()
+    }
+
+    private func clearDraftSelection() {
+        draftSelection = ""
+        clearSelectionSerial += 1
     }
 
     private var followUpSteerSection: some View {
@@ -580,7 +588,7 @@ struct CowriterPanel: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Cowriter Studio")
                 .font(.headline)
-            Text("Open or create a novel folder to draft chapters with Continue and Suggest.")
+            Text("Open or create a novel folder to work with Continue, Suggest, and Chat.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

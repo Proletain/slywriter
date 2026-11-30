@@ -1,9 +1,11 @@
-.PHONY: app run release clean
+.PHONY: app run release dmg clean
 app:
 	chmod +x scripts/build-app.sh && ./scripts/build-app.sh debug
 run: app
 	open dist/SlyWriter.app
 release:
 	chmod +x scripts/build-app.sh && ./scripts/build-app.sh release
+dmg:
+	chmod +x scripts/build-app.sh scripts/make-dmg.sh && ./scripts/make-dmg.sh
 clean:
 	swift package clean && rm -rf dist

@@ -1,9 +1,9 @@
 # slywriter — Update Plan (Outstanding Work)
 
-> Version: **v7 (2026-11-30)** · Scope: **only work that is still outstanding**. Features already shipped have been removed from this document.
+> Version: **v8 (2026-11-30)** · Scope: **only work that is still outstanding**. Features already shipped have been removed from this document.
 > No source files were modified; this document is the only artifact.
 > Related: `docs/GOALS_AND_DEMANDS.md`, `docs/UI_SPEC.md`.
-> Changelog: §7.
+> Changelog: §8.
 
 ---
 
@@ -16,6 +16,7 @@
 | 3 | Novel title & rename | Title is read from `project.json`, not the folder name; no novel-level rename | §2 |
 | 4 | Chat tab | Only Continue and Suggest exist | §3 |
 | 5 | Memory table editor | Raw-markdown `TextEditor` only | §4 |
+| 6 | Draft result actions | Two duplicated action sets: a whole-draft row and a selection bar | One scope-aware row; selection wins when present | §5 |
 
 ### 0.1 Decisions still in force
 
@@ -25,6 +26,7 @@
 | **D-07** | Renaming a novel renames its folder, reloads the project, and restores the active chapter and cursor offset. |
 | **D-08** | A third tab, **Chat**, sits beside Continue and Suggest: three equal buttons in one row, descriptions only on hover. Chats persist per project, resume the last session, and a draggable slider caps only the manuscript excerpt. |
 | **D-09** | The memory chart gets a simple **table editor** over the existing markdown table; unparseable charts fall back to raw markdown. Markdown remains the storage format. |
+| **D-10** | Draft actions collapse to **one scope-aware row**: no selection → the whole draft; a selection → only that selection. |
 
 > Decision IDs D-01…D-05 belonged to work that is now shipped and are intentionally omitted.
 
@@ -159,15 +161,50 @@ Continue / Suggest / Chat as three equal-width buttons in one row, icon + label 
 
 ---
 
-## 5. Order and Estimates
+## 5. Draft Result Actions: One Scope-Aware Row (D-10)
 
-**Prerequisites → library root → novel rename → Chat → memory editor.**
+### 5.1 Current state
+`CowriterPanel` renders two action sets for the same draft:
+- `wholeResultButtons(prose:)` — a row under the draft that applies to the entire block.
+- `selectionActionBar(snippet:)` — a second bar that appears when part of the draft is selected.
+- The draft's right-click menu (`DraftTextView`) exposes the same actions again.
+
+So every action exists in two "sizes", the user has to decide which row to click, and the second bar appears and disappears while selecting.
+
+### 5.2 Target
+Exactly one action row under the draft, with scope decided by the draft selection:
+
+| Tab | Buttons |
+|---|---|
+| Continue | **Insert** · **→ Notes** · **→ Inspiration** |
+| Suggest | **Replace** · **Insert After** · **→ Notes** |
+
+- **No selection in the draft** → the action applies to the **whole draft**.
+- **Non-empty selection** → the action applies to **only that selection**.
+- Remove `selectionActionBar` and the duplicate whole-result row; keep a single bar.
+- Keep short labels. A scope chip beside the row states the current target, e.g. `Applies to selection · 23 字` or `Applies to whole draft`; `.help()` explains the rule.
+- The right-click menu stays as a shortcut but follows the same rule (no separate "selection" menu).
+- After an action is applied, clear the draft selection.
+
+### 5.3 Edge cases
+- Selection equals the whole draft → identical result; treat as whole.
+- Whitespace-only selection → treat as no selection.
+- Multi-paragraph selections are allowed; trim leading/trailing newlines as `ParagraphContext.insert` already does.
+- Disable the row when the draft is empty or the app is busy.
+- **Replace / Insert After** still target the chapter's captured selection; if the chapter selection is gone, fall back to insert-at-cursor and say so in the tooltip.
+
+---
+
+## 6. Order and Estimates
+
+**Prerequisites → library root → novel rename → Chat → memory editor → draft action row.**
 
 | Priority | Task | Estimate |
 |---|---|---|
 | **P0** | §1 prerequisites: read-only open, global errors, ⌘O, listing errors | 2–3 h |
 | **P0** | §2.2 root `SlywriterNovels` + folder-name titles | 2–3 h |
 | **P0** | §2.4–2.5 novel rename with reload and cursor restore; import existing project | 3–4 h |
+| **P1** | §5 single scope-aware action row | 2–3 h |
 | **P1** | §3 Chat: three tabs, session store, resume/new, slider | 8–10 h |
 | **P1** | §4 memory table editor + Markdown fallback | 6–8 h |
 | **P2** | Streaming chat, chat search/rename, table row reorder, chat export | 4–6 h |
@@ -176,7 +213,7 @@ P0 ≈ 1 day; P0 + P1 ≈ 2.5 days.
 
 ---
 
-## 6. Acceptance Checklist (outstanding work only)
+## 7. Acceptance Checklist (outstanding work only)
 
 **Prerequisites**
 - [ ] Opening a folder writes nothing into it
@@ -198,6 +235,14 @@ P0 ≈ 1 day; P0 + P1 ≈ 2.5 days.
 - [ ] A failed move leaves the project at its old path and shows an error
 - [ ] Rename touches only the folder name, never file contents
 
+**Draft actions**
+- [ ] Exactly one action row under a draft; no second selection bar
+- [ ] With no draft selection, Insert / Replace applies to the whole draft
+- [ ] With a draft selection, only that selection is inserted or replaced
+- [ ] A scope chip or tooltip states whether the action targets the selection or the whole draft
+- [ ] The right-click menu produces the same result as the row
+- [ ] Applying an action clears the draft selection
+
 **Chat**
 - [ ] Three tabs in one row, equal width; descriptions only on hover
 - [ ] Messages persist under `chat/`; relaunch resumes the last session
@@ -215,7 +260,7 @@ P0 ≈ 1 day; P0 + P1 ≈ 2.5 days.
 
 ---
 
-## 7. Changelog
+## 8. Changelog
 
 | Version | Date | Content |
 |---|---|---|
@@ -225,4 +270,5 @@ P0 ≈ 1 day; P0 + P1 ≈ 2.5 days.
 | v4 | 2026-11-30 | Added D-06…D-09: library root, project rename, Chat tab, memory table editor |
 | v5 | 2026-11-30 | Removed shipped features; kept only outstanding work |
 | v6 | 2026-11-30 | Folder name is the sole title; rename/import/checklist adjusted; rename estimate lowered |
-| v7 | 2026-11-30 | Verified against `Sources/`: no separate title storage exists; rename performs no title write-back; plan cleaned accordingly |
+| v7 | 2026-11-30 | Verified against `Sources/`: no separate title storage exists; rename performs no title write-back |
+| v8 | 2026-11-30 | Added §5 / D-10: draft actions collapse to one scope-aware row (selection if present, otherwise whole draft); duplicate selection bar removed |

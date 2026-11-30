@@ -45,10 +45,29 @@ enum FileOperationError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidName(let msg): return msg
-        case .alreadyExists(let name): return "A file named \"\(name)\" already exists."
+        case .alreadyExists(let name): return "A file or folder named \"\(name)\" already exists."
         case .operationFailed(let msg): return msg
         }
     }
+}
+
+enum LibraryImportMode: String, CaseIterable, Identifiable {
+    case copy
+    case move
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .copy: return "Copy into Library"
+        case .move: return "Move into Library"
+        }
+    }
+}
+
+struct GlobalAlert: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let message: String
 }
 
 struct PendingSwitchRequest: Identifiable, Equatable {
@@ -73,7 +92,10 @@ final class WorkspaceStore: ObservableObject {
         }
     }
     @Published var novels: [NovelSummary] = []
+    @Published var libraryError: String?
+
     @Published var chapters: [Chapter] = []
+    @Published var chapterListError: String?
     @Published var chapterMetrics: [URL: TextMetrics] = [:]
     @Published var areaFiles: [ProjectArea: [ProjectFileItem]] = [:]
 
@@ -85,6 +107,7 @@ final class WorkspaceStore: ObservableObject {
 
     @Published var saveStatus: SaveStatus = .idle
     @Published var pendingSwitch: PendingSwitchRequest?
+    @Published var globalAlert: GlobalAlert?
 
     @Published var memoryBody = ""
     @Published var memorySaveStatus: SaveStatus = .idle
@@ -97,6 +120,15 @@ final class WorkspaceStore: ObservableObject {
     @Published var coworkerTab: CoworkerAction = .continueProse
     @Published var continueSession = DraftSession()
     @Published var suggestSession = DraftSession()
+    @Published var chatSessions: [ChatSessionRecord] = []
+    @Published var activeChatSession: ChatSessionRecord?
+    @Published var chatContextLimit: Int = ChatStore.defaultContextChars {
+        didSet {
+            guard !isLoadingProjectSettings, let root else { return }
+            ChatStore.saveContextLimit(chatContextLimit, for: root)
+        }
+    }
+
     @Published var busy = false
     @Published var aiError: String?
     @Published var actionFeedback: String?
@@ -109,12 +141,15 @@ final class WorkspaceStore: ObservableObject {
     @Published var openFolderSignal = 0
     @Published var showMemorySheet = false
     @Published var showPromptPreview = false
+    @Published var showImportSheet = false
+    @Published var showRenameOpenNovelSheet = false
 
     private var bag = Set<AnyCancellable>()
     private let client = CompletionClient()
     private var activeAITask: Task<Void, Never>?
     private var feedbackTask: Task<Void, Never>?
     private var isLoadingDocument = false
+    private var isLoadingProjectSettings = false
     private var chapterDirty = false
     private var auxiliaryDirty = false
 
@@ -165,8 +200,13 @@ final class WorkspaceStore: ObservableObject {
 
     var root: URL? { project?.root }
 
+    var isCurrentProjectOutsideLibrary: Bool {
+        guard let p = project else { return false }
+        return !NovelLibrary.isInsideLibrary(p.root, libraryRoot: libraryRoot)
+    }
+
     var activeSession: DraftSession {
-        coworkerTab == .continueProse ? continueSession : suggestSession
+        coworkerTab == .suggestOnSelection ? suggestSession : continueSession
     }
 
     var hasAPIKey: Bool {
@@ -179,10 +219,19 @@ final class WorkspaceStore: ObservableObject {
         ParagraphContext.lineAndColumn(in: chapterBody, utf16Offset: cursorOffset)
     }
 
+    var hasValidSuggestTarget: Bool {
+        resolvedSuggestTargetRange() != nil
+    }
+
     func requestOpenFolder() { openFolderSignal += 1 }
 
-    // MARK: - Project & File Navigation
+    func presentError(_ title: String, _ message: String) {
+        globalAlert = GlobalAlert(title: title, message: message)
+    }
 
+    // MARK: - Library, Open, Create, Rename & Import
+
+    /// Read-only open (§1.1): writes nothing into `url`.
     func open(_ url: URL, forceDiscardOnSaveError: Bool = false) async {
         if project != nil && !forceDiscardOnSaveError {
             if !flushAllPendingSaves() {
@@ -193,29 +242,236 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         do {
-            let opened = try NovelProject.open(url)
-            applyOpenedProject(opened)
+            let loaded = try NovelProject.load(url)
+            applyOpenedProject(loaded, autoOpenFirstChapter: true)
         } catch {
-            showFeedback("Open failed: \(error.localizedDescription)")
+            presentError("Could Not Open Folder", error.localizedDescription)
         }
     }
 
-    /// Creates a sample novel as a new folder inside the library location and opens it.
-    func createSampleProject() async {
+    /// Creates a new novel `<libraryRoot>/<sanitized title>/` and opens it (§2.2).
+    func createNewNovel(title: String, seedSample: Bool) async {
         if project != nil, !flushAllPendingSaves() { return }
         do {
-            try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
-            let url = NovelLibrary.uniqueFolder(named: "Sample Novel", in: libraryRoot)
-            try ProjectBootstrap.createSampleNovel(at: url)
-            applyOpenedProject(try NovelProject.open(url))
-            showFeedback("Sample novel created in \(libraryRoot.lastPathComponent)")
+            let safeName = try NovelLibrary.sanitizeNovelName(title, fallback: seedSample ? "Sample Novel" : "My Novel")
+            try NovelLibrary.ensureRootExists(libraryRoot)
+            let url = NovelLibrary.uniqueFolder(named: safeName, in: libraryRoot)
+            let created = try NovelProject.create(at: url, seedSample: seedSample)
+            applyOpenedProject(created, autoOpenFirstChapter: true)
+            refreshLibrary()
+            showFeedback("Created \"\(created.title)\"")
         } catch {
-            showFeedback("Sample setup failed: \(error.localizedDescription)")
+            presentError("Could Not Create Novel", error.localizedDescription)
         }
+    }
+
+    func createSampleProject() async {
+        await createNewNovel(title: "Sample Novel", seedSample: true)
     }
 
     func refreshLibrary() {
-        novels = NovelLibrary.scan(root: libraryRoot, recents: NovelLibrary.loadRecents())
+        do {
+            if !FileManager.default.fileExists(atPath: libraryRoot.path) {
+                try NovelLibrary.ensureRootExists(libraryRoot)
+            }
+            novels = try NovelLibrary.scan(root: libraryRoot, recents: NovelLibrary.loadRecents())
+            libraryError = nil
+        } catch {
+            novels = []
+            libraryError = "Couldn't read library folder (\(libraryRoot.path)): \(error.localizedDescription)"
+        }
+    }
+
+    /// Renames the currently open novel folder, reloads the project, and restores active document & cursor (§2.4 / D-07).
+    func renameOpenNovel(to rawName: String) async throws {
+        guard let currentProject = project else { return }
+        let oldRoot = currentProject.root.standardizedFileURL
+        let newName = try NovelLibrary.sanitizeNovelName(rawName, fallback: oldRoot.lastPathComponent)
+        if newName == oldRoot.lastPathComponent { return }
+
+        cancelAI()
+        guard flushAllPendingSaves() else {
+            let detail: String
+            if case .failed(let msg) = saveStatus { detail = msg }
+            else { detail = "Could not save pending changes before renaming." }
+            presentError("Save Failed Before Rename", detail)
+            throw FileOperationError.operationFailed(detail)
+        }
+
+        let activeRelPath = relativePath(of: activeDocument?.url, under: oldRoot)
+        let activeWasChapter = activeDocument?.isChapter == true
+        let currentChapterRelPath = relativePath(of: currentChapter?.url, under: oldRoot)
+        let savedCursor = cursorOffset
+
+        let newRoot = try performFolderRename(from: oldRoot, newFolderName: newName)
+        do {
+            let reopened = try NovelProject.load(newRoot)
+            ChatStore.migrateContextLimit(from: oldRoot, to: newRoot)
+            NovelLibrary.renameRecent(from: oldRoot, to: newRoot)
+
+            applyOpenedProject(reopened, autoOpenFirstChapter: false)
+
+            // Restore active chapter and cursor offset (§2.4 #7)
+            if let chRel = currentChapterRelPath {
+                let targetChURL = newRoot.appendingPathComponent(chRel).standardizedFileURL
+                if let restoredCh = chapters.first(where: { $0.url.standardizedFileURL == targetChURL }) {
+                    _ = loadChapter(restoredCh)
+                    let clamped = max(0, min(savedCursor, (chapterBody as NSString).length))
+                    cursorOffset = clamped
+                    pendingTextCursorUpdate = clamped
+                }
+            }
+
+            // Restore auxiliary file if one was active
+            if !activeWasChapter, let auxRel = activeRelPath {
+                let targetAuxURL = newRoot.appendingPathComponent(auxRel).standardizedFileURL
+                let allAux = areaFiles.values.joined()
+                if let restoredAux = allAux.first(where: { $0.url.standardizedFileURL == targetAuxURL }) {
+                    _ = loadAuxiliaryFile(restoredAux)
+                }
+            }
+
+            if activeDocument == nil, let first = chapters.first {
+                _ = loadChapter(first)
+            }
+
+            refreshLibrary()
+            showFeedback("Renamed novel to \"\(newRoot.lastPathComponent)\"")
+        } catch {
+            // Roll back folder move on reload failure so project is never left half-moved (§2.4).
+            try? FileManager.default.moveItem(at: newRoot, to: oldRoot)
+            throw error
+        }
+    }
+
+    /// Renames a novel directly from a home screen card (§2.4).
+    func renameLibraryNovel(_ novel: NovelSummary, to rawName: String) async throws {
+        if project?.root.standardizedFileURL == novel.url.standardizedFileURL {
+            try await renameOpenNovel(to: rawName)
+            return
+        }
+        let oldRoot = novel.url.standardizedFileURL
+        let newName = try NovelLibrary.sanitizeNovelName(rawName, fallback: oldRoot.lastPathComponent)
+        if newName == oldRoot.lastPathComponent { return }
+
+        let newRoot = try performFolderRename(from: oldRoot, newFolderName: newName)
+        do {
+            let reopened = try NovelProject.load(newRoot)
+            ChatStore.migrateContextLimit(from: oldRoot, to: newRoot)
+            NovelLibrary.renameRecent(from: oldRoot, to: newRoot)
+            applyOpenedProject(reopened, autoOpenFirstChapter: true)
+            refreshLibrary()
+            showFeedback("Renamed novel to \"\(newRoot.lastPathComponent)\"")
+        } catch {
+            try? FileManager.default.moveItem(at: newRoot, to: oldRoot)
+            throw error
+        }
+    }
+
+    private func performFolderRename(from oldRoot: URL, newFolderName: String) throws -> URL {
+        let fm = FileManager.default
+        let parent = oldRoot.deletingLastPathComponent().standardizedFileURL
+        let newRoot = parent.appendingPathComponent(newFolderName, isDirectory: true).standardizedFileURL
+
+        if oldRoot.lastPathComponent == newFolderName { return oldRoot }
+
+        let isCaseOnly = oldRoot.lastPathComponent.lowercased() == newFolderName.lowercased()
+        if !isCaseOnly {
+            let siblings = (try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)) ?? []
+            if siblings.contains(where: { $0.lastPathComponent.lowercased() == newFolderName.lowercased() })
+                || fm.fileExists(atPath: newRoot.path) {
+                throw FileOperationError.alreadyExists(newFolderName)
+            }
+            try fm.moveItem(at: oldRoot, to: newRoot)
+            return newRoot
+        } else {
+            // Two-hop move on case-insensitive APFS (§2.4 #4)
+            let tempRoot = parent.appendingPathComponent(".\(newFolderName).tmp-\(UUID().uuidString.prefix(8))", isDirectory: true)
+            try fm.moveItem(at: oldRoot, to: tempRoot)
+            do {
+                try fm.moveItem(at: tempRoot, to: newRoot)
+                return newRoot
+            } catch {
+                try? fm.moveItem(at: tempRoot, to: oldRoot)
+                throw error
+            }
+        }
+    }
+
+    /// Imports an external novel folder into `libraryRoot` via Copy or Move (§2.5).
+    func importIntoLibrary(sourceRoot: URL, mode: LibraryImportMode) async throws {
+        if project != nil {
+            cancelAI()
+            guard flushAllPendingSaves() else {
+                throw FileOperationError.operationFailed("Could not save pending changes before importing.")
+            }
+        }
+
+        let fm = FileManager.default
+        let stdSource = sourceRoot.standardizedFileURL
+        guard NovelLibrary.isNovelFolder(stdSource) else {
+            throw NovelProjectError.notANovelFolder(stdSource.lastPathComponent)
+        }
+
+        try NovelLibrary.ensureRootExists(libraryRoot)
+        let folderBase = try NovelLibrary.sanitizeNovelName(stdSource.lastPathComponent, fallback: "Imported Novel")
+        let targetRoot = NovelLibrary.uniqueFolder(named: folderBase, in: libraryRoot)
+
+        try fm.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+        var movedPairs: [(from: URL, to: URL)] = []
+
+        do {
+            for entryName in ProjectBootstrap.importableEntryNames {
+                let srcItem = stdSource.appendingPathComponent(entryName)
+                guard fm.fileExists(atPath: srcItem.path) else { continue }
+                // Guard against accidentally moving libraryRoot into itself when stdSource is ~/Documents
+                if srcItem.standardizedFileURL.path == libraryRoot.standardizedFileURL.path {
+                    continue
+                }
+                let dstItem = targetRoot.appendingPathComponent(entryName)
+                switch mode {
+                case .copy:
+                    try fm.copyItem(at: srcItem, to: dstItem)
+                case .move:
+                    try fm.moveItem(at: srcItem, to: dstItem)
+                    movedPairs.append((from: srcItem, to: dstItem))
+                }
+            }
+
+            // Confirmed import is allowed to scaffold missing standard folders (§1.1 / §2.5).
+            let imported = try NovelProject.create(at: targetRoot, seedSample: false)
+
+            // If Move emptied a dedicated folder (and it's not Home or Documents), remove the empty shell.
+            if mode == .move {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.standardizedFileURL
+                let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
+                if stdSource != docs && stdSource != home {
+                    let remaining = (try? fm.contentsOfDirectory(at: stdSource, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+                    if remaining.isEmpty {
+                        try? fm.removeItem(at: stdSource)
+                    }
+                }
+            }
+
+            applyOpenedProject(imported, autoOpenFirstChapter: true)
+            refreshLibrary()
+            showFeedback("Imported into library as \"\(imported.title)\"")
+        } catch {
+            // Roll back any moved items and clean up targetRoot
+            for pair in movedPairs.reversed() {
+                try? fm.moveItem(at: pair.to, to: pair.from)
+            }
+            try? fm.removeItem(at: targetRoot)
+            throw error
+        }
+    }
+
+    private func relativePath(of fileURL: URL?, under baseRoot: URL) -> String? {
+        guard let fileURL else { return nil }
+        let prefix = baseRoot.standardizedFileURL.path + "/"
+        let full = fileURL.standardizedFileURL.path
+        guard full.hasPrefix(prefix) else { return nil }
+        return String(full.dropFirst(prefix.count))
     }
 
     /// Back to the home screen. Pending edits are saved first; a failed save asks before discarding.
@@ -231,8 +487,11 @@ final class WorkspaceStore: ObservableObject {
         resetWorkspaceState()
         project = nil
         chapters = []
+        chapterListError = nil
         chapterMetrics = [:]
         areaFiles = [:]
+        chatSessions = []
+        activeChatSession = nil
         refreshLibrary()
     }
 
@@ -255,22 +514,35 @@ final class WorkspaceStore: ObservableObject {
         saveStatus = .idle
     }
 
-    private func applyOpenedProject(_ opened: NovelProject) {
+    private func applyOpenedProject(_ opened: NovelProject, autoOpenFirstChapter: Bool) {
         cancelAI()
         resetWorkspaceState()
         project = opened
         NovelLibrary.recordOpened(opened.root)
 
+        isLoadingProjectSettings = true
+        chatContextLimit = ChatStore.loadContextLimit(for: opened.root)
+        isLoadingProjectSettings = false
+
+        reloadChatSessions(selectLatestIfNil: true)
         reloadAllIndices()
         loadMemory()
-        if let first = chapters.first {
+        if autoOpenFirstChapter, let first = chapters.first {
             _ = loadChapter(first)
         }
     }
 
     func reloadAllIndices() {
         guard let root else { return }
-        chapters = ChapterIndex.list(in: root)
+        do {
+            chapters = try ChapterIndex.list(in: root)
+            chapterListError = nil
+        } catch {
+            chapters = []
+            chapterListError = "Couldn't read chapters/: \(error.localizedDescription)"
+            presentError("Could Not Read Chapters", error.localizedDescription)
+        }
+
         var metricsMap: [URL: TextMetrics] = [:]
         for ch in chapters {
             if let text = try? String(contentsOf: ch.url, encoding: .utf8) {
@@ -299,7 +571,6 @@ final class WorkspaceStore: ObservableObject {
 
     func selectAuxiliaryFile(_ item: ProjectFileItem, forceDiscard: Bool = false) {
         if item.area == .memory && item.url.lastPathComponent == "chart.md" {
-            // Allow opening in inline editor too, while syncing memoryBody
             loadMemory()
         }
         if activeDocument == .auxiliary(item) { return }
@@ -364,7 +635,9 @@ final class WorkspaceStore: ObservableObject {
             return true
         } catch {
             isLoadingDocument = false
-            saveStatus = .failed("Could not read \(chapter.url.lastPathComponent): \(error.localizedDescription)")
+            let msg = "Could not read \(chapter.url.lastPathComponent): \(error.localizedDescription)"
+            saveStatus = .failed(msg)
+            presentError("Could Not Read Chapter", msg)
             return false
         }
     }
@@ -383,7 +656,9 @@ final class WorkspaceStore: ObservableObject {
             return true
         } catch {
             isLoadingDocument = false
-            saveStatus = .failed("Could not read \(item.displayName): \(error.localizedDescription)")
+            let msg = "Could not read \(item.displayName): \(error.localizedDescription)"
+            saveStatus = .failed(msg)
+            presentError("Could Not Read File", msg)
             return false
         }
     }
@@ -463,6 +738,7 @@ final class WorkspaceStore: ObservableObject {
         let url = ChapterIndex.nextChapterURL(root: root, chapters: chapters)
         let title = url.deletingPathExtension().lastPathComponent.capitalized
         do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try "# \(title)\n\n".write(to: url, atomically: true, encoding: .utf8)
             reloadAllIndices()
             if let ch = chapters.first(where: { $0.url == url }) {
@@ -470,7 +746,9 @@ final class WorkspaceStore: ObservableObject {
             }
             showFeedback("Created \(url.lastPathComponent)")
         } catch {
-            saveStatus = .failed("Failed to create chapter: \(error.localizedDescription)")
+            let msg = "Failed to create chapter: \(error.localizedDescription)"
+            saveStatus = .failed(msg)
+            presentError("Create Chapter Failed", error.localizedDescription)
         }
     }
 
@@ -494,10 +772,11 @@ final class WorkspaceStore: ObservableObject {
             showFeedback("Created \(area.folderName)/\(finalName)")
         } catch {
             saveStatus = .failed("Failed to create file: \(error.localizedDescription)")
+            presentError("Create File Failed", error.localizedDescription)
         }
     }
 
-    // MARK: - Sidebar File Operations (§2.1, §3.4)
+    // MARK: - Sidebar File Operations
 
     func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -523,6 +802,7 @@ final class WorkspaceStore: ObservableObject {
         }
         let title = targetURL.deletingPathExtension().lastPathComponent.capitalized
         do {
+            try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try "# \(title)\n\n".write(to: targetURL, atomically: true, encoding: .utf8)
             reloadAllIndices()
             if let ch = chapters.first(where: { $0.url == targetURL }) {
@@ -531,12 +811,16 @@ final class WorkspaceStore: ObservableObject {
             showFeedback("Created \(targetURL.lastPathComponent)")
         } catch {
             saveStatus = .failed("Failed to create chapter: \(error.localizedDescription)")
+            presentError("Create Chapter Failed", error.localizedDescription)
         }
     }
 
     func renameChapter(_ chapter: Chapter, newTitle: String) throws {
         guard let root else { return }
-        try validateFilenameComponent(newTitle, allowEmpty: ChapterIndex.splitName(chapter.url.deletingPathExtension().lastPathComponent).hasNumericPrefix)
+        try validateFilenameComponent(
+            newTitle,
+            allowEmpty: ChapterIndex.splitName(chapter.url.deletingPathExtension().lastPathComponent).hasNumericPrefix
+        )
         guard flushAllPendingSaves() else {
             throw FileOperationError.operationFailed("Could not save pending edits before renaming.")
         }
@@ -559,7 +843,6 @@ final class WorkspaceStore: ObservableObject {
 
         try FileManager.default.moveItem(at: oldURL, to: newURL)
 
-        // Rename matching scene file if present (D-01 / §2.1 #3)
         let oldScene = root.appendingPathComponent("scene/\(oldStem).scene.md")
         let newScene = root.appendingPathComponent("scene/\(newStem).scene.md")
         if FileManager.default.fileExists(atPath: oldScene.path),
@@ -618,6 +901,7 @@ final class WorkspaceStore: ObservableObject {
             showFeedback("Duplicated as \(destURL.lastPathComponent)")
         } catch {
             saveStatus = .failed("Duplicate failed: \(error.localizedDescription)")
+            presentError("Duplicate Failed", error.localizedDescription)
         }
     }
 
@@ -630,6 +914,7 @@ final class WorkspaceStore: ObservableObject {
             showFeedback("Duplicated as \(destURL.lastPathComponent)")
         } catch {
             saveStatus = .failed("Duplicate failed: \(error.localizedDescription)")
+            presentError("Duplicate Failed", error.localizedDescription)
         }
     }
 
@@ -661,6 +946,7 @@ final class WorkspaceStore: ObservableObject {
             showFeedback("Moved \(chapter.url.lastPathComponent) to Trash")
         } catch {
             saveStatus = .failed("Move to Trash failed: \(error.localizedDescription)")
+            presentError("Move to Trash Failed", error.localizedDescription)
         }
     }
 
@@ -690,6 +976,7 @@ final class WorkspaceStore: ObservableObject {
             showFeedback("Moved \(item.url.lastPathComponent) to Trash")
         } catch {
             saveStatus = .failed("Move to Trash failed: \(error.localizedDescription)")
+            presentError("Move to Trash Failed", error.localizedDescription)
         }
     }
 
@@ -794,6 +1081,7 @@ final class WorkspaceStore: ObservableObject {
             return true
         } catch {
             memorySaveStatus = .failed(error.localizedDescription)
+            presentError("Save Memory Failed", error.localizedDescription)
             return false
         }
     }
@@ -838,10 +1126,164 @@ final class WorkspaceStore: ObservableObject {
         memoryProposal = nil
     }
 
+    // MARK: - Chat Sessions (§3)
+
+    func reloadChatSessions(selectLatestIfNil: Bool = false) {
+        guard let root else { return }
+        chatSessions = ChatStore.listSessions(in: root)
+        if let activeID = activeChatSession?.id,
+           let refreshed = chatSessions.first(where: { $0.id == activeID }) {
+            activeChatSession = refreshed
+        } else if selectLatestIfNil {
+            activeChatSession = chatSessions.first
+        }
+    }
+
+    func startNewChat() {
+        cancelAI()
+        let ids = Set(chatSessions.map(\.id))
+        activeChatSession = ChatStore.makeNewSession(existingIDs: ids)
+        aiError = nil
+    }
+
+    func selectChatSession(_ session: ChatSessionRecord) {
+        cancelAI()
+        activeChatSession = session
+        aiError = nil
+    }
+
+    func renameChatSession(id: String, newTitle: String) {
+        guard let root else { return }
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var target: ChatSessionRecord?
+        if var active = activeChatSession, active.id == id {
+            active.title = trimmed
+            active.updatedAt = Date()
+            activeChatSession = active
+            target = active
+        } else if var found = chatSessions.first(where: { $0.id == id }) {
+            found.title = trimmed
+            found.updatedAt = Date()
+            target = found
+        }
+        guard let record = target else { return }
+        do {
+            try ChatStore.save(record, in: root)
+            reloadChatSessions()
+        } catch {
+            presentError("Could Not Save Chat", error.localizedDescription)
+        }
+    }
+
+    func deleteChatSession(id: String) {
+        guard let root else { return }
+        cancelAI()
+        do {
+            try ChatStore.delete(sessionID: id, in: root)
+            let wasActive = (activeChatSession?.id == id)
+            chatSessions = ChatStore.listSessions(in: root)
+            if wasActive {
+                activeChatSession = chatSessions.first
+            }
+            showFeedback("Deleted chat session")
+        } catch {
+            presentError("Could Not Delete Chat", error.localizedDescription)
+        }
+    }
+
+    func sendChatMessage(_ rawText: String) {
+        guard let root else { return }
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard hasAPIKey else {
+            aiError = "No API key configured for \(ProviderProfile.find(ai.providerID).label). Open Settings (⌘,)."
+            return
+        }
+
+        activeAITask?.cancel()
+        aiError = nil
+        busy = true
+
+        var session = activeChatSession ?? ChatStore.makeNewSession(existingIDs: Set(chatSessions.map(\.id)))
+        let now = Date()
+        let userTurn = ChatTurn(role: .user, content: trimmed, ts: now)
+        session.messages.append(userTurn)
+        if session.title == "New Chat" && session.messages.count == 1 {
+            session.title = ChatStore.deriveTitle(from: trimmed)
+        }
+        session.updatedAt = now
+        activeChatSession = session
+
+        do {
+            try ChatStore.save(session, in: root)
+            reloadChatSessions()
+        } catch {
+            busy = false
+            aiError = "Could not persist chat: \(error.localizedDescription)"
+            return
+        }
+
+        let bundle = PromptAssembler.chatBundle(.init(
+            root: root,
+            chapter: chapterBody,
+            cursorOffset: cursorOffset,
+            chapterContextLimit: chatContextLimit,
+            steering: steering,
+            turns: session.messages
+        ))
+        let settings = ai
+        let sessionID = session.id
+
+        activeAITask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.busy = false
+                self.activeAITask = nil
+            }
+            do {
+                let raw = try await self.client.complete(messages: bundle.messages, settings: settings)
+                if Task.isCancelled { return }
+                let parsed = CoTStrip.parse(from: raw)
+                guard let currentRoot = self.root else { return }
+                var updated = self.activeChatSession?.id == sessionID
+                    ? self.activeChatSession!
+                    : session
+                updated.messages.append(ChatTurn(
+                    role: .assistant,
+                    content: parsed.prose,
+                    thinking: parsed.thinking,
+                    ts: Date()
+                ))
+                updated.updatedAt = Date()
+                try ChatStore.save(updated, in: currentRoot)
+                if self.activeChatSession?.id == sessionID {
+                    self.activeChatSession = updated
+                }
+                self.reloadChatSessions()
+            } catch is CancellationError {
+                return
+            } catch {
+                self.aiError = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: - Cowriter AI Actions
 
     func previewBundle(for action: CoworkerAction) -> PromptBundle? {
         guard let root else { return nil }
+        if action == .chat {
+            let turns = activeChatSession?.messages ?? []
+            return PromptAssembler.chatBundle(.init(
+                root: root,
+                chapter: chapterBody,
+                cursorOffset: cursorOffset,
+                chapterContextLimit: chatContextLimit,
+                steering: steering,
+                turns: turns
+            ))
+        }
         let session = action == .continueProse ? continueSession : suggestSession
         let selSnap = action == .suggestOnSelection ? (selectionSnapshot ?? session.capturedSelection) : nil
         let targetCursor = session.capturedCursorOffset ?? cursorOffset
@@ -887,6 +1329,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func regenerate(for action: CoworkerAction) {
+        guard action != .chat else { return }
         let session = action == .continueProse ? continueSession : suggestSession
         if action == .continueProse && session.capturedCursorOffset == nil {
             session.capturedCursorOffset = cursorOffset
@@ -902,6 +1345,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func steer(_ line: String, for action: CoworkerAction) {
+        guard action != .chat else { return }
         let session = action == .continueProse ? continueSession : suggestSession
         session.appendSteer(line)
         regenerate(for: action)
@@ -959,24 +1403,30 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    // MARK: - Destination Actions (D4-D7, F4-F6, C4-C5)
+    // MARK: - Destination Actions
 
     /// Changes the chapter text on behalf of the cowriter. The serial tells the editor to apply
-    /// this change through NSTextView's own edit path so it lands on the undo stack (⌘Z / ⇧⌘Z),
-    /// instead of replacing the whole string, which would wipe undo history.
+    /// this change through NSTextView's own edit path so it lands on the undo stack (⌘Z / ⇧⌘Z).
     private func applyUndoableBody(_ newBody: String) {
         undoableEditSerial += 1
         chapterBody = newBody
     }
 
     func insertContinueProse(_ text: String) {
-        guard currentChapter != nil else { return }
-        let targetOffset = continueSession.capturedCursorOffset ?? cursorOffset
+        guard currentChapter != nil else {
+            presentError("No Open Chapter", "Open or create a chapter before inserting text.")
+            return
+        }
+        let targetOffset = coworkerTab == .continueProse
+            ? (continueSession.capturedCursorOffset ?? cursorOffset)
+            : cursorOffset
         let res = ParagraphContext.insert(text, into: chapterBody, atUTF16Offset: targetOffset)
         applyUndoableBody(res.updated)
         cursorOffset = res.newCursorOffset
         pendingTextCursorUpdate = res.newCursorOffset
-        continueSession.capturedCursorOffset = res.newCursorOffset
+        if coworkerTab == .continueProse {
+            continueSession.capturedCursorOffset = res.newCursorOffset
+        }
         chapterDirty = true
         _ = saveChapterNow()
         let lc = ParagraphContext.lineAndColumn(in: res.updated, utf16Offset: res.newCursorOffset)
@@ -985,22 +1435,26 @@ final class WorkspaceStore: ObservableObject {
 
     func replaceSelectionWithSuggest(_ text: String) {
         guard currentChapter != nil else { return }
-        guard let targetRange = resolvedSuggestTargetRange() else {
-            aiError = "Could not locate the original selected passage (chapter text changed). Select the target passage again or use Insert After."
-            return
+        if let targetRange = resolvedSuggestTargetRange(),
+           let res = ParagraphContext.replace(range: targetRange, in: chapterBody, with: text) {
+            applyUndoableBody(res.updated)
+            cursorOffset = res.newCursorOffset
+            pendingTextCursorUpdate = res.newCursorOffset
+            selectionSnapshot = nil
+            suggestSession.capturedSelection = nil
+            chapterDirty = true
+            _ = saveChapterNow()
+            showFeedback("Replaced selected passage")
+        } else {
+            // §5.3: if chapter selection is gone, fall back to insert-at-cursor.
+            let res = ParagraphContext.insert(text, into: chapterBody, atUTF16Offset: cursorOffset)
+            applyUndoableBody(res.updated)
+            cursorOffset = res.newCursorOffset
+            pendingTextCursorUpdate = res.newCursorOffset
+            chapterDirty = true
+            _ = saveChapterNow()
+            showFeedback("Target passage changed — inserted at cursor")
         }
-        guard let res = ParagraphContext.replace(range: targetRange, in: chapterBody, with: text) else {
-            aiError = "Selection range is no longer valid."
-            return
-        }
-        applyUndoableBody(res.updated)
-        cursorOffset = res.newCursorOffset
-        pendingTextCursorUpdate = res.newCursorOffset
-        selectionSnapshot = nil
-        suggestSession.capturedSelection = nil
-        chapterDirty = true
-        _ = saveChapterNow()
-        showFeedback("Replaced selected passage")
     }
 
     func insertAfterSelectionWithSuggest(_ text: String) {
@@ -1059,6 +1513,7 @@ final class WorkspaceStore: ObservableObject {
             showFeedback("Saved to notes/suggestions.md")
         } catch {
             aiError = "Failed to save note: \(error.localizedDescription)"
+            presentError("Save Note Failed", error.localizedDescription)
         }
     }
 
@@ -1075,6 +1530,7 @@ final class WorkspaceStore: ObservableObject {
             showFeedback("Saved to inspiration/bank.md")
         } catch {
             aiError = "Failed to save inspiration: \(error.localizedDescription)"
+            presentError("Save Inspiration Failed", error.localizedDescription)
         }
     }
 
@@ -1102,7 +1558,7 @@ final class WorkspaceStore: ObservableObject {
         return "## \(df.string(from: Date())) · \(ch)"
     }
 
-    private func showFeedback(_ message: String) {
+    func showFeedback(_ message: String) {
         actionFeedback = message
         feedbackTask?.cancel()
         feedbackTask = Task { [weak self] in

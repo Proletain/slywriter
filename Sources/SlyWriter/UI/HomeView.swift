@@ -1,9 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// Main menu: shows the novels found in the library folder and lets the user pick one.
+/// Main menu: shows the novels found in `~/Documents/SlywriterNovels` (or custom library root).
 struct HomeView: View {
     @EnvironmentObject var ws: WorkspaceStore
+    @State private var showNewNovelSheet = false
+    @State private var renamingNovel: NovelSummary?
+    @State private var importSourceURL: URL?
 
     private let columns = [GridItem(.adaptive(minimum: 240, maximum: 340), spacing: 14)]
 
@@ -22,6 +25,23 @@ struct HomeView: View {
         }
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear { ws.refreshLibrary() }
+        .sheet(isPresented: $showNewNovelSheet) {
+            NewNovelDialog()
+                .environmentObject(ws)
+        }
+        .sheet(item: $renamingNovel) { summary in
+            RenameNovelDialog(subject: .libraryCard(summary))
+                .environmentObject(ws)
+        }
+        .sheet(isPresented: Binding(
+            get: { importSourceURL != nil },
+            set: { if !$0 { importSourceURL = nil } }
+        )) {
+            if let src = importSourceURL {
+                ImportNovelDialog(sourceRoot: src)
+                    .environmentObject(ws)
+            }
+        }
     }
 
     private var header: some View {
@@ -37,13 +57,13 @@ struct HomeView: View {
     private var actions: some View {
         HStack(spacing: 12) {
             Button {
-                Task { await ws.createSampleProject() }
+                showNewNovelSheet = true
             } label: {
-                Label("Create Sample Novel", systemImage: "sparkles.rectangle.stack")
+                Label("New Novel…", systemImage: "plus.rectangle.on.folder")
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .help("Creates a ready-to-edit novel folder in \(ws.libraryRoot.path)")
+            .help("Create a new novel folder inside \(ws.libraryRoot.path)")
 
             Button {
                 ws.requestOpenFolder()
@@ -52,7 +72,16 @@ struct HomeView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .help("Open a novel folder stored somewhere else")
+            .help("Open an existing novel folder read-only (⌘O)")
+
+            Button {
+                chooseFolderToImport()
+            } label: {
+                Label("Import into Library…", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .help("Copy or move an existing novel folder into \(ws.libraryRoot.lastPathComponent)")
 
             Spacer()
 
@@ -85,11 +114,34 @@ struct HomeView: View {
                 .buttonStyle(.link)
             }
 
-            if ws.novels.isEmpty {
+            if let libError = ws.libraryError {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text("Couldn't read library folder")
+                            .font(.callout.weight(.semibold))
+                    }
+                    Text(libError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Button("Retry") { ws.refreshLibrary() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        SettingsLink { Text("Change Library Folder…") }
+                            .controlSize(.small)
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.red.opacity(0.3), lineWidth: 1))
+            } else if ws.novels.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("No novels found in this folder yet.")
+                    Text("No novels found in this library yet.")
                         .font(.callout.weight(.medium))
-                    Text("Every sub-folder with a chapters/ folder or project.json shows up here. Create a sample novel to start, or change the library location in Settings.")
+                    Text("Every sub-folder in `\(abbreviated(ws.libraryRoot))` with `chapters/` or `project.json` appears here. Click New Novel… to create one, or Import into Library… if you already have a novel folder elsewhere.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -100,9 +152,11 @@ struct HomeView: View {
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                     ForEach(ws.novels) { novel in
-                        NovelCard(novel: novel) {
-                            Task { await ws.open(novel.url) }
-                        }
+                        NovelCard(
+                            novel: novel,
+                            open: { Task { await ws.open(novel.url) } },
+                            rename: { renamingNovel = novel }
+                        )
                     }
                 }
             }
@@ -112,9 +166,9 @@ struct HomeView: View {
     private var howItWorks: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("How it works").font(.headline)
-            step("1", "Write in plain files", "Chapters live in chapters/ and autosave as you type.")
-            step("2", "Ask with Continue or Suggest", "Put the cursor where text should go, or highlight a passage, then use the Cowriter pane.")
-            step("3", "You decide where text goes", "Drafts never change your chapter until you click Insert, → Notes, or → Inspiration.")
+            step("1", "Write in plain files", "Each novel is a folder in SlywriterNovels/; chapters live in chapters/ and autosave as you type.")
+            step("2", "Continue, Suggest, or Chat", "Write forward from your cursor, revise a highlighted passage, or discuss plot and lore in Chat.")
+            step("3", "You decide where text goes", "AI output never alters your manuscript until you click Insert, Replace, → Notes, or → Inspiration.")
         }
     }
 
@@ -148,6 +202,17 @@ struct HomeView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .windowBackgroundColor)))
     }
 
+    private func chooseFolderToImport() {
+        Task {
+            guard let url = await FolderPicker.chooseDirectory(prompt: "Select Novel Folder", canCreateDirectories: false) else { return }
+            guard NovelLibrary.isNovelFolder(url) else {
+                ws.presentError("Not a Novel Folder", "\"\(url.lastPathComponent)\" does not contain a chapters/ folder or project.json.")
+                return
+            }
+            importSourceURL = url
+        }
+    }
+
     private func abbreviated(_ url: URL) -> String {
         (url.path as NSString).abbreviatingWithTildeInPath
     }
@@ -156,6 +221,7 @@ struct HomeView: View {
 private struct NovelCard: View {
     let novel: NovelSummary
     let open: () -> Void
+    let rename: () -> Void
     @State private var hovering = false
 
     var body: some View {
@@ -169,18 +235,22 @@ private struct NovelCard: View {
                         .lineLimit(1)
                     Spacer()
                 }
-                Text(novel.folderName)
-                    .font(.caption)
+                if let err = novel.readError {
+                    Label("Couldn't read chapters: \(err)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                } else {
+                    let count = novel.chapterCount ?? 0
+                    HStack(spacing: 6) {
+                        Text("\(count) chapter\(count == 1 ? "" : "s")")
+                        Text("·")
+                        Text(novel.recency, style: .relative)
+                        Text("ago")
+                    }
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text("\(novel.chapterCount) chapter\(novel.chapterCount == 1 ? "" : "s")")
-                    Text("·")
-                    Text(novel.recency, style: .relative)
-                    Text("ago")
                 }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,6 +268,8 @@ private struct NovelCard: View {
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Open") { open() }
+            Button("Rename Novel…") { rename() }
+            Divider()
             Button("Reveal in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([novel.url])
             }

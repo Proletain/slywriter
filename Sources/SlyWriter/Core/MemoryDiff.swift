@@ -80,11 +80,7 @@ enum MemoryDiff {
         var seenHeader = false
         for raw in markdown.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("|"), line.hasSuffix("|") else { continue }
-            let inner = line.dropFirst().dropLast()
-            let cells = inner.split(separator: "|", omittingEmptySubsequences: false)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-            guard !cells.isEmpty else { continue }
+            guard let cells = MemoryTableParser.splitPipeRow(line), !cells.isEmpty else { continue }
             // Skip separator row like |----|---|
             if cells.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0 == "-" || $0 == ":" } }) {
                 seenHeader = true

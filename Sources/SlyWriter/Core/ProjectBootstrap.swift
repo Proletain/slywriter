@@ -3,10 +3,16 @@ import Foundation
 enum ProjectBootstrap {
     static let dirs = [
         "chapters", "notes", "inspiration", "memory", "worldbook",
-        "prompts/presets", "scene", "style"
+        "prompts/presets", "scene", "style", "chat"
     ]
 
-    static func ensureLayout(at root: URL, title: String? = nil) throws {
+    static let importableEntryNames = [
+        "project.json",
+        "chapters", "notes", "inspiration", "memory",
+        "worldbook", "prompts", "scene", "style", "chat"
+    ]
+
+    static func ensureLayout(at root: URL) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for d in dirs {
             try FileManager.default.createDirectory(
@@ -16,10 +22,8 @@ enum ProjectBootstrap {
         }
         let json = root.appendingPathComponent("project.json")
         if !FileManager.default.fileExists(atPath: json.path) {
-            let safeTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "My Novel"
-            let payload = ["title": safeTitle]
-            let body = try JSONEncoder().encode(payload)
-            try body.write(to: json)
+            // Marker file only (§2.2 / §2.3); folder name is the sole title.
+            try "{\n  \"version\": 1\n}\n".write(to: json, atomically: true, encoding: .utf8)
         }
         for (rel, text) in DefaultFiles.all where !exists(root, rel) {
             let url = root.appendingPathComponent(rel)
@@ -29,8 +33,8 @@ enum ProjectBootstrap {
     }
 
     /// Full starter tree (chapters, worldbook, scene, style) — same depth as Templates/SampleNovel.
-    static func seedFullNovel(at root: URL, title: String) throws {
-        try ensureLayout(at: root, title: title)
+    static func seedFullNovel(at root: URL) throws {
+        try ensureLayout(at: root)
 
         let ch1 = root.appendingPathComponent("chapters/chapter 1.md")
         if !FileManager.default.fileExists(atPath: ch1.path) {
@@ -56,9 +60,12 @@ enum ProjectBootstrap {
         if !FileManager.default.fileExists(atPath: scene1.path) {
             try """
             ---
-            pinned_guide: "Sparse prose; rainy mood"
-            pinned_plan: "Establish watch motif; no dialogue yet"
-            pinned_ideas: "broken watch, grey light"
+            pinned_steering: |
+              Sparse prose; rainy mood.
+
+              Establish watch motif; no dialogue yet.
+
+              broken watch, grey light
             ---
             """.write(to: scene1, atomically: true, encoding: .utf8)
         }
@@ -99,7 +106,7 @@ enum ProjectBootstrap {
     }
 
     static func createSampleNovel(at root: URL) throws {
-        try seedFullNovel(at: root, title: "Sample Novel")
+        try seedFullNovel(at: root)
     }
 
     private static func exists(_ root: URL, _ rel: String) -> Bool {
@@ -115,11 +122,14 @@ enum ProjectBootstrap {
             ("prompts/cot.md", "Optional planning inside <thinking>...</thinking>, followed by prose only."),
             ("prompts/presets/continue.md", "Continue directly from <<<CURSOR>>>. Output new prose only, matching the surrounding scene."),
             ("prompts/presets/suggest.md", "Propose an improved or alternative version of <<<SELECTION>>>, respecting <<<CONTEXT_ABOVE>>> and <<<CONTEXT_BELOW>>>."),
+            ("prompts/presets/chat.md", defaultChatPreset),
             ("style/examples.md", "(Paste voice samples or dialogue excerpts here.)"),
             ("memory/chart.md", defaultMemory),
             ("notes/suggestions.md", "# Notes\n\n"),
             ("inspiration/bank.md", "# Inspiration (unused Continue)\n\n")
         ]
+
+        static let defaultChatPreset = "Discuss the story, characters, plot beats, or phrasing with the writer. Be direct, thoughtful, and grounded in the story's lore and memory."
 
         static let defaultMemory = """
         ---

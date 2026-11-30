@@ -1,6 +1,6 @@
 # slywriter
 
-Mac-native novel cowriter: filesystem chapters, `.md` prompts (SillyTavern-style), lorebook, memory chart, guide/plan/ideas steering, Continue / Suggest, one-click insert / notes / inspiration.
+Mac-native novel cowriter: filesystem chapters (`~/Documents/SlywriterNovels`), `.md` prompts (SillyTavern-style), keyword lorebook, editable story-memory table, verbatim scene steering, **Continue / Suggest / Chat**, and scope-aware insert / notes / inspiration.
 
 ## Run
 
@@ -13,15 +13,15 @@ Always use **`dist/SlyWriter.app`** — not the raw `.build/debug/SlyWriter` bin
 
 ## Quick start
 
-1. `make run`
-2. Open folder or copy `Templates/SampleNovel` to `~/Documents/MyNovel`
-3. **slywriter → Settings** — provider + API key (Keychain, once)
-4. Write in **chapters/**; use **Cowriter** column
+1. Download **`SlyWriter-0.2.0.dmg`** from Releases (or run `make run` from source)
+2. Launch **slywriter** — novels live under `~/Documents/SlywriterNovels/<Novel Title>/` (configurable in Settings)
+3. **slywriter → Settings (`⌘,`)** — choose an OpenAI-compatible provider + paste API key once (stored in macOS Keychain)
+4. Write in **chapters/**; use **Continue**, **Suggest**, or **Chat** in the Cowriter pane
 
 ## Project layout
 
 ```
-chapters/  notes/  inspiration/  memory/chart.md  worldbook/  prompts/  scene/  style/
+chapters/  notes/  inspiration/  memory/chart.md  worldbook/  prompts/  scene/  style/  chat/
 ```
 
 ## Build
@@ -30,6 +30,7 @@ chapters/  notes/  inspiration/  memory/chart.md  worldbook/  prompts/  scene/  
 |---------|--------|
 | `make run` | Debug `.app` + open |
 | `make release` | Release `.app` in `dist/` |
+| `make dmg` | Compressed release `.dmg` in `dist/` |
 | `make clean` | Clean build + `dist/` |
 
 ## Credits
