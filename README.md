@@ -31,3 +31,9 @@ chapters/  notes/  inspiration/  memory/chart.md  worldbook/  prompts/  scene/  
 | `make run` | Debug `.app` + open |
 | `make release` | Release `.app` in `dist/` |
 | `make clean` | Clean build + `dist/` |
+
+## Credits
+
+- **Author** — 徐智成 ([@Proletain](https://github.com/Proletain))
+- **Pair-programming** — Cursor Composer
+- **Design docs, UI audit & review** — DeepSeek Harness agent (`deepseek-flash`)
