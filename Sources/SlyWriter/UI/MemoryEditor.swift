@@ -275,6 +275,8 @@ struct MemoryEditor: View {
             .buttonStyle(.bordered)
             .disabled(ws.memoryBusy || ws.currentChapter == nil)
 
+            ModelSelectorButton(task: .memory, includeMaxTokens: false)
+
             if ws.memoryBusy {
                 ProgressView().controlSize(.small)
                 Text("Analyzing chapter…")

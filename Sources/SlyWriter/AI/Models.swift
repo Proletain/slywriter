@@ -218,6 +218,30 @@ final class DraftSession: ObservableObject {
     }
 }
 
+enum AITask: String, Codable, CaseIterable, Hashable {
+    case continueProse = "continue"
+    case suggest = "suggest"
+    case chat = "chat"
+    case memory = "memory"
+
+    init(coworkerAction: CoworkerAction) {
+        switch coworkerAction {
+        case .continueProse: self = .continueProse
+        case .suggestOnSelection: self = .suggest
+        case .chat: self = .chat
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .continueProse: return "Continue"
+        case .suggest: return "Suggest"
+        case .chat: return "Chat"
+        case .memory: return "Memory"
+        }
+    }
+}
+
 enum DZMMAPIMode: String, Codable, CaseIterable, Identifiable {
     case v1OpenAI = "v1"
     case v2CardChat = "v2"
@@ -233,41 +257,86 @@ enum DZMMAPIMode: String, Codable, CaseIterable, Identifiable {
 }
 
 struct AISettings: Codable, Equatable {
-    static let defaultMaxTokens = 1_200
+    static let defaultMaxTokens = APIConfig.defaultMaxTokens
 
-    var providerID = "dzmm"
-    var model = "x-apex-surge-0505-16k"
+    var providerID = APIConfig.defaultProviderID
+    var model = APIConfig.defaultModelID
     var customBaseURL: String?
     /// Maximum completion tokens (`0` omits `max_tokens` from the request payload).
     var maxTokens: Int = Self.defaultMaxTokens
     var dzmmMode: DZMMAPIMode = .v1OpenAI
+    /// Per-function model overrides keyed by `AITask.rawValue` (`"continue"`, `"suggest"`, `"chat"`, `"memory"`).
+    var taskModels: [String: String] = [:]
 
     init(
-        providerID: String = "dzmm",
-        model: String = "x-apex-surge-0505-16k",
+        providerID: String = APIConfig.defaultProviderID,
+        model: String = APIConfig.defaultModelID,
         customBaseURL: String? = nil,
         maxTokens: Int = Self.defaultMaxTokens,
-        dzmmMode: DZMMAPIMode = .v1OpenAI
+        dzmmMode: DZMMAPIMode = .v1OpenAI,
+        taskModels: [String: String] = [:]
     ) {
         self.providerID = Self.normalizeProviderID(providerID)
         self.model = model
         self.customBaseURL = customBaseURL
         self.maxTokens = max(0, maxTokens)
         self.dzmmMode = dzmmMode
+        self.taskModels = taskModels
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawProvider = try c.decodeIfPresent(String.self, forKey: .providerID) ?? "dzmm"
+        let rawProvider = try c.decodeIfPresent(String.self, forKey: .providerID) ?? APIConfig.defaultProviderID
         providerID = Self.normalizeProviderID(rawProvider)
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? ProviderProfile.find(providerID).models[0]
         customBaseURL = try c.decodeIfPresent(String.self, forKey: .customBaseURL)
         maxTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .maxTokens) ?? Self.defaultMaxTokens)
         dzmmMode = try c.decodeIfPresent(DZMMAPIMode.self, forKey: .dzmmMode) ?? .v1OpenAI
+        taskModels = try c.decodeIfPresent([String: String].self, forKey: .taskModels) ?? [:]
     }
 
-    private static func normalizeProviderID(_ raw: String) -> String {
-        raw == "sillytraven" ? "dzmm" : raw
+    static func normalizeProviderID(_ raw: String) -> String {
+        raw == APIConfig.legacySillyTravenProviderID ? APIConfig.dzmmProviderID : raw
+    }
+
+    /// Resolves the model assigned to `task`, falling back to the global `model` (§1.3).
+    func model(for task: AITask) -> String {
+        if let assigned = taskModels[task.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !assigned.isEmpty {
+            return assigned
+        }
+        return model
+    }
+
+    func hasTaskOverride(for task: AITask) -> Bool {
+        model(for: task) != model
+    }
+
+    mutating func setModel(_ modelID: String, for task: AITask) {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            taskModels.removeValue(forKey: task.rawValue)
+            return
+        }
+        if trimmed == model {
+            taskModels.removeValue(forKey: task.rawValue)
+        } else {
+            taskModels[task.rawValue] = trimmed
+        }
+    }
+
+    /// Applies `modelID` as the global default and across every function (`continue`, `suggest`, `chat`, `memory`).
+    mutating func useModelForAllFunctions(_ modelID: String) {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        model = trimmed
+        taskModels.removeAll()
+    }
+
+    func withResolvedModel(for task: AITask) -> AISettings {
+        var copy = self
+        copy.model = model(for: task)
+        return copy
     }
 
     static func load(_ defaults: UserDefaults = .standard) -> AISettings {
@@ -290,41 +359,49 @@ struct ProviderProfile: Identifiable, Hashable {
     let models: [String]
     let help: URL
     let isThirdPartyProxy: Bool
+    let isPrivate: Bool
 
-    init(id: String, label: String, baseURL: URL, models: [String], help: URL, isThirdPartyProxy: Bool = false) {
+    init(
+        id: String,
+        label: String,
+        baseURL: URL,
+        models: [String],
+        help: URL,
+        isThirdPartyProxy: Bool = false,
+        isPrivate: Bool = false
+    ) {
         self.id = id
         self.label = label
         self.baseURL = baseURL
         self.models = models
         self.help = help
         self.isThirdPartyProxy = isThirdPartyProxy
+        self.isPrivate = isPrivate
     }
 
-    static let catalog: [ProviderProfile] = [
-        .init(
-            id: "dzmm",
-            label: "DZMM",
-            baseURL: URL(string: "https://api.sillytraven.dev/api/ai/v1")!,
-            models: ModelCatalog.curatedDZMMModels.map(\.id),
-            help: URL(string: "https://api.sillytraven.dev/")!,
-            isThirdPartyProxy: true
-        ),
-        .init(id: "deepseek", label: "DeepSeek", baseURL: URL(string: "https://api.deepseek.com/v1")!,
-              models: ["deepseek-chat", "deepseek-reasoner"], help: URL(string: "https://platform.deepseek.com/")!),
-        .init(id: "gemini", label: "Gemini",
-              baseURL: URL(string: "https://generativelanguage.googleapis.com/v1beta/openai/")!,
-              models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"], help: URL(string: "https://aistudio.google.com/apikey")!),
-        .init(id: "grok", label: "Grok", baseURL: URL(string: "https://api.x.ai/v1")!,
-              models: ["grok-3", "grok-3-mini", "grok-2-latest"], help: URL(string: "https://console.x.ai/")!),
-        .init(id: "kimi", label: "Kimi", baseURL: URL(string: "https://api.moonshot.cn/v1")!,
-              models: ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-latest"], help: URL(string: "https://platform.moonshot.cn/")!),
-        .init(id: "qwen", label: "Qwen", baseURL: URL(string: "https://dashscope.aliyuncs.com/compatible-mode/v1")!,
-              models: ["qwen-plus", "qwen-max", "qwen-turbo"], help: URL(string: "https://dashscope.aliyun.com/")!),
-        .init(id: "openai", label: "OpenAI", baseURL: URL(string: "https://api.openai.com/v1")!,
-              models: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o"], help: URL(string: "https://platform.openai.com/api-keys")!),
-        .init(id: "ollama", label: "Local (Ollama)", baseURL: URL(string: "http://localhost:11434/v1")!,
-              models: ["llama3.2", "qwen2.5"], help: URL(string: "https://ollama.com/")!)
-    ]
+    static let catalog: [ProviderProfile] = APIConfig.providers.map { spec in
+        ProviderProfile(
+            id: spec.id,
+            label: spec.label,
+            baseURL: spec.baseURL,
+            models: spec.defaultModels,
+            help: spec.helpURL,
+            isThirdPartyProxy: spec.isThirdPartyProxy,
+            isPrivate: spec.isPrivate
+        )
+    }
 
-    static func find(_ id: String) -> ProviderProfile { catalog.first { $0.id == id } ?? catalog[0] }
+    /// Providers visible in the UI: public providers, plus any private provider when enabled or grandfathered as `currentProviderID` (§2.3).
+    static func visibleCatalog(
+        currentProviderID: String,
+        privateProvidersEnabled: Bool
+    ) -> [ProviderProfile] {
+        let current = AISettings.normalizeProviderID(currentProviderID)
+        return catalog.filter { !$0.isPrivate || privateProvidersEnabled || $0.id == current }
+    }
+
+    static func find(_ id: String) -> ProviderProfile {
+        let norm = AISettings.normalizeProviderID(id)
+        return catalog.first { $0.id == norm } ?? catalog[0]
+    }
 }

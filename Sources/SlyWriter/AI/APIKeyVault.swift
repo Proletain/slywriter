@@ -1,28 +1,20 @@
 import Foundation
 import Security
 
+/// Legacy Keychain reader used **once** when migrating to `SecretsStore` (`secrets.json`).
+/// Never writes to Keychain and is never called once `secrets.json` exists.
 enum APIKeyVault {
-    static func save(_ key: String, provider: String) throws {
-        let account = "slywriter.ai.\(provider)"
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: Data(key.utf8)
-        ]
-        SecItemDelete(q as CFDictionary)
-        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw VaultError.store }
-    }
-
-    static func load(provider: String) -> String? {
-        if let v = loadExact(account: "slywriter.ai.\(provider)") {
-            return v
+    static func loadAllLegacyKeys(_ providerIDs: [String]) -> [String: String] {
+        var found: [String: String] = [:]
+        for id in providerIDs {
+            if let value = loadExact(account: "slywriter.ai.\(id)") {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    found[id] = trimmed
+                }
+            }
         }
-        // Migrate legacy "sillytraven" keychain item to "dzmm" if present.
-        if provider == "dzmm", let legacy = loadExact(account: "slywriter.ai.sillytraven") {
-            try? save(legacy, provider: "dzmm")
-            return legacy
-        }
-        return nil
+        return found
     }
 
     private static func loadExact(account: String) -> String? {
@@ -36,6 +28,4 @@ enum APIKeyVault {
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
         return String(data: d, encoding: .utf8)
     }
-
-    enum VaultError: Error { case store }
 }

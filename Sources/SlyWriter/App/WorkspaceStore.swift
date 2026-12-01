@@ -168,6 +168,11 @@ final class WorkspaceStore: ObservableObject {
     @Published var memoryError: String?
 
     @Published var ai = AISettings.load()
+    @Published var modelFavorites = ModelFavorites()
+    @Published private(set) var apiTokens: [String: String] = [:]
+    @Published private(set) var secretsStorageError: String?
+    let secretsStore: TokenStoring
+    let privateProvidersEnabled: Bool
     @Published var steering = Steering()
     @Published var coworkerTab: CoworkerAction = .continueProse
     @Published private(set) var cowriterTabRegions: [CoworkerAction: CowriterRegion] = [:]
@@ -215,7 +220,14 @@ final class WorkspaceStore: ObservableObject {
     private var chapterDirty = false
     private var auxiliaryDirty = false
 
-    init() {
+    init(
+        secretsStore: TokenStoring = SecretsStore.shared,
+        privateProvidersEnabled: Bool? = nil
+    ) {
+        self.secretsStore = secretsStore
+        self.privateProvidersEnabled = privateProvidersEnabled ?? FeatureFlags.resolvePrivateProvidersEnabled(
+            fileFlag: secretsStore.privateProvidersVisible
+        )
         $chapterBody
             .dropFirst()
             .sink { [weak self] _ in
@@ -258,6 +270,22 @@ final class WorkspaceStore: ObservableObject {
 
         continueSession.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
         suggestSession.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        modelFavorites.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+
+        loadTokensOnceAtLaunch()
+    }
+
+    /// Reads API tokens once at launch into memory from `SecretsStore` so changing models/settings never hits disk or Keychain (§1.3).
+    private func loadTokensOnceAtLaunch() {
+        var loaded: [String: String] = [:]
+        for spec in APIConfig.providers where spec.id != APIConfig.ollamaProviderID {
+            if let tok = secretsStore.token(for: spec.id)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !tok.isEmpty {
+                loaded[spec.id] = tok
+            }
+        }
+        apiTokens = loaded
+        secretsStorageError = secretsStore.lastError
     }
 
     var root: URL? { project?.root }
@@ -296,10 +324,62 @@ final class WorkspaceStore: ObservableObject {
         cowriterTabRegions.removeAll()
     }
 
+    var apiToken: String? {
+        token(for: ai.providerID)
+    }
+
+    func token(for providerID: String) -> String? {
+        let norm = AISettings.normalizeProviderID(providerID)
+        return apiTokens[norm]
+    }
+
+    func hasToken(for providerID: String) -> Bool {
+        let norm = AISettings.normalizeProviderID(providerID)
+        if norm == APIConfig.ollamaProviderID { return true }
+        guard let t = apiTokens[norm] else { return false }
+        return !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Updates the API token in memory and `secrets.json` ONLY when explicitly edited by the user (§1.3, §1.5).
+    /// Keeps the in-memory value and surfaces `secretsStorageError` if writing fails.
+    @discardableResult
+    func updateAPIToken(_ rawToken: String, for providerID: String? = nil) -> Bool {
+        let norm = AISettings.normalizeProviderID(providerID ?? ai.providerID)
+        guard norm != APIConfig.ollamaProviderID else { return true }
+        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            apiTokens.removeValue(forKey: norm)
+        } else {
+            apiTokens[norm] = trimmed
+        }
+        let ok = secretsStore.setToken(trimmed, for: norm)
+        secretsStorageError = secretsStore.lastError
+        return ok
+    }
+
+    func selectModel(_ modelID: String, for task: AITask) {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        ai.setModel(trimmed, for: task)
+        ai.save()
+        modelFavorites.recordRecent(providerID: ai.providerID, modelID: trimmed)
+    }
+
+    func useModelForAllFunctions(_ modelID: String) {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        ai.useModelForAllFunctions(trimmed)
+        ai.save()
+        modelFavorites.recordRecent(providerID: ai.providerID, modelID: trimmed)
+    }
+
+    func setMaxTokens(_ value: Int) {
+        ai.maxTokens = max(0, value)
+        ai.save()
+    }
+
     var hasAPIKey: Bool {
-        if ai.providerID == "ollama" { return true }
-        guard let k = APIKeyVault.load(provider: ai.providerID) else { return false }
-        return !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        hasToken(for: ai.providerID)
     }
 
     var cursorLineColumn: (line: Int, column: Int) {
@@ -376,10 +456,10 @@ final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     func refreshRemoteModelCatalogNow() async -> Int? {
-        let token = APIKeyVault.load(provider: "dzmm")
-        let custom = ai.providerID == "dzmm" ? ai.customBaseURL : nil
+        let dzmmToken = token(for: APIConfig.dzmmProviderID)
+        let custom = ai.providerID == APIConfig.dzmmProviderID ? ai.customBaseURL : nil
         do {
-            let fetched = try await ModelCatalog.refreshDZMMModels(token: token, customBaseURL: custom)
+            let fetched = try await ModelCatalog.refreshDZMMModels(token: dzmmToken, customBaseURL: custom)
             remoteCatalogVersion += 1
             return fetched.isEmpty ? nil : fetched.count
         } catch {
@@ -388,8 +468,8 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    func evaluateWindow(estimatedPromptTokens: Int) -> ContextWindowEstimate {
-        let spec = ModelCatalog.windowSpec(for: ai.model)
+    func evaluateWindow(estimatedPromptTokens: Int, for task: AITask = .continueProse) -> ContextWindowEstimate {
+        let spec = ModelCatalog.windowSpec(for: ai.model(for: task))
         return ContextWindowEstimate(
             estimatedPromptTokens: estimatedPromptTokens,
             reservedOutputTokens: ai.maxTokens,
@@ -399,6 +479,7 @@ final class WorkspaceStore: ObservableObject {
 
     func windowEstimate(for action: CoworkerAction, draftChatMessage: String? = nil) -> ContextWindowEstimate? {
         guard let root else { return nil }
+        let task = AITask(coworkerAction: action)
         if action == .chat {
             var turns = activeChatSession?.messages ?? []
             if let draft = draftChatMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty {
@@ -414,10 +495,10 @@ final class WorkspaceStore: ObservableObject {
                 steering: steering,
                 turns: turns
             ))
-            return evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens)
+            return evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens, for: task)
         }
         guard let bundle = previewBundle(for: action) else { return nil }
-        return evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens)
+        return evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens, for: task)
     }
 
     func confirmOverWindowSend() {
@@ -745,11 +826,34 @@ final class WorkspaceStore: ObservableObject {
         chatContextLimit = ChatStore.loadContextLimit(for: opened.root)
         isLoadingProjectSettings = false
 
+        migrateSuggestPresetIfNeeded(in: opened.root)
         reloadChatSessions(selectLatestIfNil: true)
         reloadAllIndices()
         loadMemory()
         if autoOpenFirstChapter, let first = chapters.first {
             _ = loadChapter(first)
+        }
+    }
+
+    /// Migrates an untouched legacy `suggest.md` to the new critique default, leaving customised files intact (§2.3).
+    private func migrateSuggestPresetIfNeeded(in root: URL, defaults: UserDefaults = .standard) {
+        let suggestURL = root.appendingPathComponent("prompts/presets/suggest.md")
+        guard FileManager.default.fileExists(atPath: suggestURL.path),
+              let existing = try? String(contentsOf: suggestURL, encoding: .utf8)
+        else { return }
+
+        let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTrimmed = ProjectBootstrap.DefaultFiles.defaultSuggestPreset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != newTrimmed else { return }
+
+        if trimmed == ProjectBootstrap.DefaultFiles.legacySuggestPreset {
+            try? ProjectBootstrap.DefaultFiles.defaultSuggestPreset.write(to: suggestURL, atomically: true, encoding: .utf8)
+        } else {
+            let noticeKey = "slywriter.suggestPromptMigratedNotice.v1." + root.standardizedFileURL.path
+            if !defaults.bool(forKey: noticeKey) {
+                defaults.set(true, forKey: noticeKey)
+                showFeedback("Default suggest prompt changed — kept your custom suggest.md")
+            }
         }
     }
 
@@ -1336,10 +1440,14 @@ final class WorkspaceStore: ObservableObject {
         defer { memoryBusy = false }
 
         let excerpt = String(chapterBody.prefix(12_000))
+        let requestSettings = ai.withResolvedModel(for: .memory)
+        let token = apiToken
         do {
             let raw = try await client.complete(
                 messages: PromptAssembler.memoryRegen(root: root, currentChart: memoryBody, excerpt: excerpt),
-                settings: ai
+                settings: requestSettings,
+                apiToken: token,
+                conversationID: "memory_regen"
             )
             let proposal = MemoryDiff.buildProposal(current: memoryBody, proposedRaw: raw)
             memoryProposal = proposal
@@ -1463,7 +1571,7 @@ final class WorkspaceStore: ObservableObject {
             steering: steering,
             turns: previewTurns
         ))
-        let estimate = evaluateWindow(estimatedPromptTokens: previewBundle.estimatedTokens)
+        let estimate = evaluateWindow(estimatedPromptTokens: previewBundle.estimatedTokens, for: .chat)
         if !allowOverWindow && estimate.isOverWindow {
             pendingOverWindow = PendingOverWindowRequest(action: .chat(trimmed), estimate: estimate)
             return
@@ -1534,7 +1642,8 @@ final class WorkspaceStore: ObservableObject {
     private func executeChatCompletion(for session: ChatSessionRecord, bundle: PromptBundle) {
         busy = true
         isChatBusy = true
-        let settings = ai
+        let settings = ai.withResolvedModel(for: .chat)
+        let token = apiToken
         let sessionID = session.id
 
         activeAITask = Task { [weak self] in
@@ -1548,6 +1657,7 @@ final class WorkspaceStore: ObservableObject {
                 let raw = try await self.client.complete(
                     messages: bundle.messages,
                     settings: settings,
+                    apiToken: token,
                     conversationID: "chat_\(sessionID)"
                 )
                 if Task.isCancelled { return }
@@ -1714,7 +1824,8 @@ final class WorkspaceStore: ObservableObject {
             priorDraftProse: session.current?.prose
         )
         let bundle = PromptAssembler.bundle(input)
-        let estimate = evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens)
+        let task = AITask(coworkerAction: action)
+        let estimate = evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens, for: task)
         if !allowOverWindow && estimate.isOverWindow {
             pendingOverWindow = PendingOverWindowRequest(action: .draft(action), estimate: estimate)
             return
@@ -1723,7 +1834,8 @@ final class WorkspaceStore: ObservableObject {
         activeAITask?.cancel()
         aiError = nil
         busy = true
-        let settings = ai
+        let settings = ai.withResolvedModel(for: task)
+        let token = apiToken
         let convID = "draft_\((activeTargetName ?? "doc").replacingOccurrences(of: " ", with: "_"))"
 
         activeAITask = Task { [weak self] in
@@ -1736,6 +1848,7 @@ final class WorkspaceStore: ObservableObject {
                 let raw = try await self.client.complete(
                     messages: bundle.messages,
                     settings: settings,
+                    apiToken: token,
                     conversationID: convID
                 )
                 if Task.isCancelled { return }

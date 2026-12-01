@@ -114,14 +114,24 @@ enum ProjectBootstrap {
     }
 
     enum DefaultFiles {
+        static let legacySuggestPreset = "Propose an improved or alternative version of <<<SELECTION>>>, respecting <<<CONTEXT_ABOVE>>> and <<<CONTEXT_BELOW>>>."
+
+        static let defaultSuggestPreset = """
+        Critique <<<SELECTION>>> using <<<CONTEXT_ABOVE>>> and <<<CONTEXT_BELOW>>>. Reply in the manuscript's language within 300–500 words (or 300–500 字):
+        1. **Strengths** — what works well, briefly.
+        2. **Weaknesses** — concrete issues in voice, pacing, clarity, logic, or repetition.
+        3. **Suggestions** — 3–5 actionable edits, quoting phrases from <<<SELECTION>>> when helpful.
+        4. Optional: one short, clearly marked illustrative rewrite only when it helps. Do not output a full replacement passage.
+        """
+
         static let all: [(String, String)] = [
             ("prompts/main.md", "You help write fiction. Maintain voice, continuity, and pacing. Never rewrite prose unless asked."),
-            ("prompts/persona.md", "You are a cowriter: write vivid scenes for Continue; give concise, actionable alternatives for Suggest."),
+            ("prompts/persona.md", "You are a cowriter: write vivid scenes for Continue; give concise, constructive editorial critique for Suggest."),
             ("prompts/narrator.md", "Third-person limited, past tense."),
             ("prompts/scenario.md", "(Describe book premise, tone, and boundaries here.)"),
-            ("prompts/cot.md", "Optional planning inside <thinking>...</thinking>, followed by prose only."),
+            ("prompts/cot.md", "Optional planning inside <thinking>...</thinking>, followed by your response."),
             ("prompts/presets/continue.md", "Continue directly from <<<CURSOR>>>. Output new prose only, matching the surrounding scene."),
-            ("prompts/presets/suggest.md", "Propose an improved or alternative version of <<<SELECTION>>>, respecting <<<CONTEXT_ABOVE>>> and <<<CONTEXT_BELOW>>>."),
+            ("prompts/presets/suggest.md", defaultSuggestPreset),
             ("prompts/presets/chat.md", defaultChatPreset),
             ("style/examples.md", "(Paste voice samples or dialogue excerpts here.)"),
             ("memory/chart.md", defaultMemory),

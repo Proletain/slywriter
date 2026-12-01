@@ -545,9 +545,8 @@ struct DraftTextView: NSViewRepresentable {
             ]
         case .suggestOnSelection:
             items = [
-                ("Replace", #selector(Coord.replaceSelection)),
-                ("Insert After", #selector(Coord.insertAfterSelection)),
                 ("→ Notes", #selector(Coord.notes)),
+                ("Insert at Cursor", #selector(Coord.insertAtCursor)),
                 ("Copy", #selector(Coord.copyText))
             ]
         case .chat:
@@ -800,5 +799,184 @@ struct BubbleTextView: NSViewRepresentable {
         @objc func insertAtCursor() { dispatch(.insertAtCursor) }
         @objc func notes() { dispatch(.notes) }
         @objc func inspire() { dispatch(.inspiration) }
+    }
+}
+
+// MARK: - Auto-Growing Chat Composer Input (§3.2 / R6)
+
+final class ChatComposerNSTextView: NSTextView {
+    var onFocusChange: ((Bool) -> Void)?
+    var onSubmitShortcut: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            let cb = onFocusChange
+            DispatchQueue.main.async { cb?(true) }
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            let cb = onFocusChange
+            DispatchQueue.main.async { cb?(false) }
+        }
+        return resigned
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command && (event.charactersIgnoringModifiers == "\r" || event.keyCode == 36 || event.keyCode == 76) {
+            onSubmitShortcut?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+struct AutoGrowingChatInputView: NSViewRepresentable {
+    @Binding var text: String
+    let allowVerticalScroll: Bool
+    var onFocusChange: (Bool) -> Void
+    var onMeasuredHeightChange: (CGFloat) -> Void
+    var onSend: () -> Void
+
+    static let singleLineHeight: CGFloat = 34
+    static let threeLineHeight: CGFloat = 68
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 280, height: Self.singleLineHeight))
+        scroll.hasVerticalScroller = allowVerticalScroll
+        scroll.hasHorizontalScroller = false
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+
+        let storage = NSTextStorage()
+        context.coordinator.textStorage = storage
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 260, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+
+        let tv = ChatComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 280, height: Self.singleLineHeight), textContainer: container)
+        tv.minSize = NSSize(width: 0, height: Self.singleLineHeight)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isRichText = false
+        tv.allowsUndo = true
+        tv.importsGraphics = false
+        tv.drawsBackground = false
+        tv.backgroundColor = .clear
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
+        let font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
+        tv.font = font
+        tv.defaultParagraphStyle = paragraph
+        tv.typingAttributes = [
+            .font: font,
+            .foregroundColor: NSColor.textColor,
+            .paragraphStyle: paragraph
+        ]
+        tv.textColor = .textColor
+        tv.insertionPointColor = .textColor
+        tv.textContainerInset = NSSize(width: 6, height: 7)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.setAccessibilityLabel("Chat message composer")
+
+        tv.onFocusChange = onFocusChange
+        tv.onSubmitShortcut = onSend
+        tv.string = text
+        tv.delegate = context.coordinator
+        scroll.documentView = tv
+
+        scroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            context.coordinator,
+            selector: #selector(Coord.clipFrameDidChange),
+            name: NSView.frameDidChangeNotification,
+            object: scroll.contentView
+        )
+
+        context.coordinator.view = tv
+        context.coordinator.onMeasuredHeightChange = onMeasuredHeightChange
+        DispatchQueue.main.async {
+            context.coordinator.recalculateHeight()
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let tv = scroll.documentView as? ChatComposerNSTextView else { return }
+        if scroll.hasVerticalScroller != allowVerticalScroll {
+            scroll.hasVerticalScroller = allowVerticalScroll
+        }
+        tv.onFocusChange = onFocusChange
+        tv.onSubmitShortcut = onSend
+        context.coordinator.parent = self
+        context.coordinator.onMeasuredHeightChange = onMeasuredHeightChange
+
+        if tv.string != text && !context.coordinator.isProgrammaticSync {
+            context.coordinator.isProgrammaticSync = true
+            tv.string = text
+            context.coordinator.isProgrammaticSync = false
+            context.coordinator.recalculateHeight()
+        }
+    }
+
+    func makeCoordinator() -> Coord { Coord(parent: self) }
+
+    final class Coord: NSObject, NSTextViewDelegate {
+        var parent: AutoGrowingChatInputView
+        var textStorage: NSTextStorage?
+        weak var view: NSTextView?
+        var onMeasuredHeightChange: ((CGFloat) -> Void)?
+        var lastReportedHeight: CGFloat = 0
+        var isProgrammaticSync = false
+
+        init(parent: AutoGrowingChatInputView) {
+            self.parent = parent
+        }
+
+        @objc func clipFrameDidChange(_ note: Notification) {
+            recalculateHeight()
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard !isProgrammaticSync, let tv = view else { return }
+            parent.text = tv.string
+            recalculateHeight()
+        }
+
+        func recalculateHeight() {
+            guard let tv = view,
+                  let layout = tv.layoutManager,
+                  let container = tv.textContainer else { return }
+            layout.ensureLayout(for: container)
+            let used = layout.usedRect(for: container)
+            let measured = max(
+                AutoGrowingChatInputView.singleLineHeight,
+                ceil(used.height + tv.textContainerInset.height * 2 + 2)
+            )
+            guard abs(measured - lastReportedHeight) > 0.5 else { return }
+            lastReportedHeight = measured
+            let cb = onMeasuredHeightChange
+            DispatchQueue.main.async {
+                cb?(measured)
+            }
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
     }
 }

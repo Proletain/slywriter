@@ -60,41 +60,41 @@ struct CompletionClient {
     }
 
     static func isDZMMEndpoint(settings: AISettings, endpoint: URL? = nil) -> Bool {
-        if settings.providerID == "dzmm" { return true }
+        if settings.providerID == APIConfig.dzmmProviderID { return true }
         let url = endpoint ?? resolvedEndpoint(for: settings)
-        return url.host?.lowercased().contains("sillytraven.dev") == true
+        return url.host?.lowercased().contains(APIConfig.dzmmHostKeyword) == true
     }
 
     static func resolvedEndpoint(for settings: AISettings) -> URL {
         let trimmedCustom = settings.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmedCustom.isEmpty, let customURL = URL(string: trimmedCustom) {
-            if customURL.path.lowercased().hasSuffix("/chat/completions") {
+            if customURL.path.lowercased().hasSuffix("/\(APIConfig.chatCompletionsPath)") {
                 return customURL
             }
-            if settings.providerID == "dzmm" {
+            if settings.providerID == APIConfig.dzmmProviderID {
                 let last = customURL.lastPathComponent.lowercased()
                 if last == "v1" || last == "v2" {
                     return customURL.deletingLastPathComponent()
                         .appendingPathComponent(settings.dzmmMode.rawValue)
-                        .appendingPathComponent("chat/completions")
+                        .appendingPathComponent(APIConfig.chatCompletionsPath)
                 }
                 if last == "ai" {
                     return customURL
                         .appendingPathComponent(settings.dzmmMode.rawValue)
-                        .appendingPathComponent("chat/completions")
+                        .appendingPathComponent(APIConfig.chatCompletionsPath)
                 }
             }
-            return customURL.appendingPathComponent("chat/completions")
+            return customURL.appendingPathComponent(APIConfig.chatCompletionsPath)
         }
 
-        if settings.providerID == "dzmm" {
-            return ModelCatalog.dzmmAPIRoot
+        if settings.providerID == APIConfig.dzmmProviderID {
+            return APIConfig.dzmmAPIRoot
                 .appendingPathComponent(settings.dzmmMode.rawValue)
-                .appendingPathComponent("chat/completions")
+                .appendingPathComponent(APIConfig.chatCompletionsPath)
         }
 
         let profile = ProviderProfile.find(settings.providerID)
-        return profile.baseURL.appendingPathComponent("chat/completions")
+        return profile.baseURL.appendingPathComponent(APIConfig.chatCompletionsPath)
     }
 
     static func makePayload(messages: [ChatMessage], settings: AISettings) -> Payload {
@@ -230,17 +230,18 @@ struct CompletionClient {
     func complete(
         messages: [ChatMessage],
         settings: AISettings,
+        apiToken: String? = nil,
         conversationID: String = "slywriter_default"
     ) async throws -> String {
         if let transportOverride {
             return try await transportOverride(messages, settings, conversationID)
         }
-        let key = APIKeyVault.load(provider: settings.providerID)
-        if settings.providerID != "ollama", (key == nil || key?.isEmpty == true) {
+        let key = apiToken ?? SecretsStore.shared.token(for: settings.providerID)
+        if settings.providerID != APIConfig.ollamaProviderID, (key == nil || key?.isEmpty == true) {
             throw ClientError.noKey
         }
         let endpoint = Self.resolvedEndpoint(for: settings)
-        let useCardV2 = settings.providerID == "dzmm" && settings.dzmmMode == .v2CardChat
+        let useCardV2 = settings.providerID == APIConfig.dzmmProviderID && settings.dzmmMode == .v2CardChat
         let expectsStream = Self.isDZMMEndpoint(settings: settings, endpoint: endpoint)
 
         var req = URLRequest(url: endpoint)

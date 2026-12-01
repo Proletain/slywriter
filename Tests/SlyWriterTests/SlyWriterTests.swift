@@ -1039,10 +1039,12 @@ final class SlyWriterTests: XCTestCase {
         XCTAssertEqual(bubbleTextViews.count, 1, "Expected one rendered IntrinsicBubbleNSTextView for the assistant reply")
         let bubbleTV = try XCTUnwrap(bubbleTextViews.first)
 
-        // 1. No nested NSScrollView inside the bubble; its enclosingScrollView is the outer transcript ScrollView
+        // 1. No nested NSScrollView inside the bubble; its enclosingScrollView is the outer transcript ScrollView (distinct from the composer's NSScrollView)
+        let composerScroll = collectSubviews(of: ChatComposerNSTextView.self, in: host).first?.enclosingScrollView
+        let transcriptScrollViews = scrollViews.filter { $0 !== composerScroll }
         XCTAssertTrue(collectSubviews(of: NSScrollView.self, in: bubbleTV).isEmpty)
-        XCTAssertEqual(scrollViews.count, 1, "Transcript must have only one scroll surface (no nested bubble scroller)")
-        XCTAssertTrue(bubbleTV.enclosingScrollView === scrollViews.first)
+        XCTAssertEqual(transcriptScrollViews.count, 1, "Transcript must have only one scroll surface (no nested bubble scroller)")
+        XCTAssertTrue(bubbleTV.enclosingScrollView === transcriptScrollViews.first)
 
         // 2. 2,000+ char reply expands to its full laid-out height (well above the old 280pt cap)
         XCTAssertGreaterThan(bubbleTV.frame.height, 500, "Long reply must render in full without 280pt height cap")
@@ -1342,5 +1344,423 @@ final class SlyWriterTests: XCTestCase {
         ws.coworkerTab = .suggestOnSelection
         try await pump(0.1)
         XCTAssertEqual(ws.activeCowriterRegion(for: .suggestOnSelection), .output, "Switching back to Suggest preserves Suggest's last active region (.output)")
+    }
+
+    @MainActor
+    func testPerFunctionModelsFavoritesCapAndRequestRouting() async throws {
+        let suiteName = "slywriter.favs.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        // 1. Per-function model assignment & "Use for all functions"
+        var settings = AISettings(providerID: "dzmm", model: "x-apex-surge-0505-16k")
+        settings.setModel("x-apex-dash-0826-128k", for: .continueProse)
+        settings.setModel("nalang-max-0826", for: .suggest)
+        settings.setModel("x-apex-pulse-0731-128k", for: .chat)
+        settings.setModel("x-apex-xl-1110", for: .memory)
+
+        XCTAssertEqual(settings.model(for: .continueProse), "x-apex-dash-0826-128k")
+        XCTAssertEqual(settings.model(for: .suggest), "nalang-max-0826")
+        XCTAssertEqual(settings.model(for: .chat), "x-apex-pulse-0731-128k")
+        XCTAssertEqual(settings.model(for: .memory), "x-apex-xl-1110")
+        XCTAssertTrue(settings.hasTaskOverride(for: .chat))
+
+        settings.useModelForAllFunctions("nalang-turbo-1115")
+        for task in AITask.allCases {
+            XCTAssertEqual(settings.model(for: task), "nalang-turbo-1115")
+            XCTAssertFalse(settings.hasTaskOverride(for: task))
+        }
+
+        // 2. ModelFavorites ordering, provider scoping, recents, and 10-item cap
+        let favs = ModelFavorites(defaults: suite)
+        for i in 1 ... 10 {
+            let res = favs.toggleFavorite(providerID: "dzmm", modelID: "model-\(i)")
+            XCTAssertEqual(res, .added)
+        }
+        XCTAssertTrue(favs.isAtCap(for: "dzmm"))
+        XCTAssertEqual(favs.favoriteModelIDs(for: "dzmm").first, "model-10", "Most recently starred must appear first")
+
+        // 11th favourite is refused
+        XCTAssertEqual(favs.toggleFavorite(providerID: "dzmm", modelID: "model-11"), .refusedFull)
+        XCTAssertFalse(favs.canAddFavorite(providerID: "dzmm", modelID: "model-11"))
+        // Other providers have their own scoped favourites
+        XCTAssertEqual(favs.toggleFavorite(providerID: "deepseek", modelID: "deepseek-chat"), .added)
+
+        // Recents exclude favourites and cap at 5
+        for i in 1 ... 7 {
+            favs.recordRecent(providerID: "deepseek", modelID: "recent-\(i)")
+        }
+        favs.recordRecent(providerID: "deepseek", modelID: "deepseek-chat")
+        let recents = favs.recentModelIDs(for: "deepseek")
+        XCTAssertEqual(recents.count, 5)
+        XCTAssertFalse(recents.contains("deepseek-chat"))
+        XCTAssertEqual(recents.first, "recent-7")
+
+        // Persistence across reload keeps unavailable favourites intact until unstarred
+        let reloaded = ModelFavorites(defaults: suite)
+        XCTAssertEqual(reloaded.favoriteModelIDs(for: "dzmm").count, 10)
+        XCTAssertEqual(reloaded.toggleFavorite(providerID: "dzmm", modelID: "model-10"), .removed)
+        XCTAssertEqual(reloaded.favoriteModelIDs(for: "dzmm").count, 9)
+
+        // 3. End-to-end request routing uses task-specific models
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        ws.ai = AISettings(
+            providerID: "ollama",
+            model: "default-m",
+            maxTokens: 512,
+            taskModels: [
+                "continue": "continue-m",
+                "suggest": "suggest-m",
+                "chat": "chat-m",
+                "memory": "memory-m"
+            ]
+        )
+
+        var seenModels: [String] = []
+        ws.client.transportOverride = { _, reqSettings, _ in
+            seenModels.append(reqSettings.model)
+            return "| id | type | subject | fact | chapter | status |\n|---|---|---|---|---|---|\n| 1 | char | Hero | Ready | 1 | ok |"
+        }
+
+        ws.continueProse()
+        while ws.busy { try await Task.sleep(nanoseconds: 15_000_000) }
+
+        ws.selectionSnapshot = SelectionContextSnapshot(
+            range: NSRange(location: 0, length: 10),
+            text: "The rain",
+            above: "",
+            below: ""
+        )
+        ws.suggestOnSelection()
+        while ws.busy { try await Task.sleep(nanoseconds: 15_000_000) }
+
+        ws.sendChatMessage("Check chat model")
+        while ws.isChatBusy { try await Task.sleep(nanoseconds: 15_000_000) }
+
+        await ws.proposeMemoryUpdate()
+
+        XCTAssertEqual(seenModels, ["continue-m", "suggest-m", "chat-m", "memory-m"])
+    }
+
+    @MainActor
+    func testSuggestCritiquePromptMigrationAndNoReplaceMenu() async throws {
+        let fm = FileManager.default
+
+        // 1. Fresh project seeds critique prompt with Strengths / Weaknesses / Suggestions
+        let freshDir = fm.temporaryDirectory.appendingPathComponent("fresh-\(UUID().uuidString)")
+        try ProjectBootstrap.createSampleNovel(at: freshDir)
+        defer { try? fm.removeItem(at: freshDir) }
+
+        let seededSuggest = try String(contentsOf: freshDir.appendingPathComponent("prompts/presets/suggest.md"), encoding: .utf8)
+        XCTAssertTrue(seededSuggest.contains("Strengths"))
+        XCTAssertTrue(seededSuggest.contains("Weaknesses"))
+        XCTAssertTrue(seededSuggest.contains("Suggestions"))
+
+        let bundle = PromptAssembler.bundle(.init(
+            root: freshDir,
+            action: .suggestOnSelection,
+            chapter: "Above.\n\nSelected line.\n\nBelow.",
+            cursorOffset: 0,
+            selection: "Selected line.",
+            above: "Above.",
+            below: "Below.",
+            steering: Steering(),
+            steers: [],
+            priorDraftProse: nil
+        ))
+        let userPrompt = bundle.messages.last?.content ?? ""
+        XCTAssertTrue(userPrompt.contains("<<<CONTEXT_ABOVE>>>"))
+        XCTAssertTrue(userPrompt.contains("<<<SELECTION>>>"))
+        XCTAssertTrue(userPrompt.contains("<<<CONTEXT_BELOW>>>"))
+        XCTAssertTrue(userPrompt.contains("Strengths"))
+
+        // 2. Untouched legacy suggest.md is automatically migrated on open
+        let legacyDir = fm.temporaryDirectory.appendingPathComponent("legacy-\(UUID().uuidString)")
+        try ProjectBootstrap.createSampleNovel(at: legacyDir)
+        defer { try? fm.removeItem(at: legacyDir) }
+        let legacySuggestURL = legacyDir.appendingPathComponent("prompts/presets/suggest.md")
+        try ProjectBootstrap.DefaultFiles.legacySuggestPreset.write(to: legacySuggestURL, atomically: true, encoding: .utf8)
+
+        let ws = WorkspaceStore()
+        await ws.open(legacyDir)
+        let migratedText = try String(contentsOf: legacySuggestURL, encoding: .utf8)
+        XCTAssertEqual(migratedText, ProjectBootstrap.DefaultFiles.defaultSuggestPreset)
+
+        // 3. Customised suggest.md is preserved untouched and surfaces a one-time notice
+        let customDir = fm.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)")
+        try ProjectBootstrap.createSampleNovel(at: customDir)
+        defer { try? fm.removeItem(at: customDir) }
+        let customSuggestURL = customDir.appendingPathComponent("prompts/presets/suggest.md")
+        let customPrompt = "My custom editorial checklist for <<<SELECTION>>>."
+        try customPrompt.write(to: customSuggestURL, atomically: true, encoding: .utf8)
+
+        await ws.open(customDir)
+        XCTAssertEqual(try String(contentsOf: customSuggestURL, encoding: .utf8), customPrompt)
+        XCTAssertTrue(ws.actionFeedback?.contains("suggest") == true)
+
+        // 4. Suggest DraftTextView context menu offers → Notes and Insert at Cursor, never Replace
+        ws.coworkerTab = .suggestOnSelection
+        ws.suggestSession.push(action: .suggestOnSelection, prose: "1. Strengths: vivid rhythm.", thinking: nil, raw: "1. Strengths: vivid rhythm.")
+        let host = NSHostingView(rootView: CowriterPanel().environmentObject(ws))
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        win.contentView = host
+        win.makeKeyAndOrderFront(nil)
+        defer { win.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        func findDraftTV(_ v: NSView) -> FocusableDraftNSTextView? {
+            if let m = v as? FocusableDraftNSTextView { return m }
+            for s in v.subviews { if let f = findDraftTV(s) { return f } }
+            return nil
+        }
+        let suggestTV = try XCTUnwrap(findDraftTV(host))
+        let menuTitles = (suggestTV.menu?.items ?? []).map(\.title)
+        XCTAssertTrue(menuTitles.contains("→ Notes"))
+        XCTAssertTrue(menuTitles.contains("Insert at Cursor"))
+        XCTAssertFalse(menuTitles.contains("Replace"), "Suggest must not offer Replace Selection")
+    }
+
+    @MainActor
+    func testTokenRingThresholdsChatComposerAutoGrowAndActionRowWrapping() async throws {
+        // 1. TokenRingGauge colour thresholds (<60% normal, 60-85% warning, >=85% critical)
+        let spec100 = ModelWindowSpec(id: "test-100k", contextWindow: 100_000, isAssumed: false)
+        let lowEst = ContextWindowEstimate(estimatedPromptTokens: 40_000, reservedOutputTokens: 5_000, spec: spec100)
+        let warnEst = ContextWindowEstimate(estimatedPromptTokens: 60_000, reservedOutputTokens: 5_000, spec: spec100)
+        let critEst = ContextWindowEstimate(estimatedPromptTokens: 82_000, reservedOutputTokens: 5_000, spec: spec100)
+
+        XCTAssertEqual(TokenRingGauge.severity(for: TokenRingGauge.usageFraction(for: lowEst)), .normal)
+        XCTAssertEqual(TokenRingGauge.severity(for: TokenRingGauge.usageFraction(for: warnEst)), .warning)
+        XCTAssertEqual(TokenRingGauge.severity(for: TokenRingGauge.usageFraction(for: critEst)), .critical)
+
+        // 2. Chat slider sits above composer; composer opens to 3 lines on focus and caps at <= 50% pane height
+        func collectSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+            var found: [T] = []
+            if let match = root as? T { found.append(match) }
+            for sub in root.subviews { found.append(contentsOf: collectSubviews(of: type, in: sub)) }
+            return found
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        ws.coworkerTab = .chat
+
+        let chatHost = NSHostingView(rootView: ChatTabView().environmentObject(ws))
+        let chatWin = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 365, height: 600),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        chatWin.contentView = chatHost
+        chatWin.makeKeyAndOrderFront(nil)
+        defer { chatWin.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let sliderBarID = NSUserInterfaceItemIdentifier("chat.excerptSliderBar")
+        let sliderBar = try XCTUnwrap(collectSubviews(of: NSView.self, in: chatHost).first(where: { $0.identifier == sliderBarID }))
+        let composerTV = try XCTUnwrap(collectSubviews(of: ChatComposerNSTextView.self, in: chatHost).first)
+        let composerScroll = try XCTUnwrap(composerTV.enclosingScrollView)
+
+        // In window coordinates (origin at bottom-left), higher Y = further up on screen
+        let sliderRectInWin = sliderBar.convert(sliderBar.bounds, to: nil)
+        let composerRectInWin = composerScroll.convert(composerScroll.bounds, to: nil)
+        XCTAssertGreaterThanOrEqual(sliderRectInWin.minY, composerRectInWin.maxY, "Excerpt slider must sit above the chat composer")
+
+        // Unfocused empty -> compact single line; focusing opens to 3 lines (~68pt)
+        XCTAssertLessThanOrEqual(composerScroll.frame.height, 42)
+        _ = chatWin.makeFirstResponder(composerTV)
+        try await Task.sleep(nanoseconds: 220_000_000)
+        XCTAssertGreaterThanOrEqual(composerScroll.frame.height, 64, "Focusing composer must open it to 3 lines")
+
+        // Entering huge multi-line text grows composer and caps it at <= 50% of pane height with internal scrolling
+        composerTV.string = String(repeating: "Long plot brainstorm line wrapping across the chat composer.\n", count: 30)
+        composerTV.didChangeText()
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertLessThanOrEqual(composerScroll.frame.height, 300, "Composer must cap at <= 50% of pane height")
+        XCTAssertGreaterThan(composerScroll.frame.height, 150)
+        XCTAssertTrue(composerScroll.hasVerticalScroller, "Composer must scroll internally once capped")
+
+        // 3. Narrow Cowriter pane wraps result-action buttons >= 30pt tall and keeps >= 16pt bottom clearance
+        ws.coworkerTab = .continueProse
+        ws.continueSession.push(action: .continueProse, prose: "Draft prose.", thinking: nil, raw: "Draft prose.")
+        let cowHost = NSHostingView(rootView: CowriterPanel().frame(width: 220).environmentObject(ws))
+        let narrowWin = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        narrowWin.contentView = cowHost
+        narrowWin.makeKeyAndOrderFront(nil)
+        defer { narrowWin.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let actionRowID = NSUserInterfaceItemIdentifier("cowriter.pinnedActionRow")
+        let actionRow = try XCTUnwrap(collectSubviews(of: NSView.self, in: cowHost).first(where: { $0.identifier == actionRowID }))
+        // Wrapped two-row action footer is >= 80pt tall (chip + 2 rows of >=30pt buttons)
+        XCTAssertGreaterThanOrEqual(actionRow.frame.height, 80, "Narrow pane must wrap action buttons onto two rows instead of shrinking")
+        let rowInWin = actionRow.convert(actionRow.bounds, to: nil)
+        XCTAssertGreaterThanOrEqual(rowInWin.minY, 15.5, "Action row must keep >= 16pt clearance from the bottom edge")
+    }
+
+    @MainActor
+    func testModelSelectorPopoverAndSettingsScrollViewDoNotCollapseWhenFavoritesEmpty() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        let suiteName = "SlyWriterTests.\(UUID().uuidString)"
+        let isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+        ws.modelFavorites = ModelFavorites(defaults: isolatedDefaults)
+
+        func findScrollViews(in view: NSView) -> [NSScrollView] {
+            var result: [NSScrollView] = []
+            if let sv = view as? NSScrollView { result.append(sv) }
+            for sub in view.subviews {
+                result.append(contentsOf: findScrollViews(in: sub))
+            }
+            return result
+        }
+
+        // 1. ModelSelectorPopover renders its model ScrollView at non-collapsed height (>= 140pt)
+        let popHost = NSHostingView(
+            rootView: ModelSelectorPopover(task: .continueProse, includeMaxTokens: true, onDismiss: {})
+                .environmentObject(ws)
+        )
+        let popWin = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 420),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        popWin.contentView = popHost
+        popWin.makeKeyAndOrderFront(nil)
+        defer { popWin.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let popScroll = try XCTUnwrap(findScrollViews(in: popHost).first)
+        XCTAssertGreaterThanOrEqual(
+            popScroll.frame.height,
+            140,
+            "ModelSelectorPopover model ScrollView must not collapse when favourites are empty"
+        )
+
+        // 2. SettingsPane renders its grouped form and an uncollapsed model list ScrollView (~180pt)
+        let settingsHost = NSHostingView(rootView: SettingsPane().environmentObject(ws))
+        let settingsWin = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 650),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        settingsWin.contentView = settingsHost
+        settingsWin.makeKeyAndOrderFront(nil)
+        defer { settingsWin.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        let settingsScrolls = findScrollViews(in: settingsHost)
+        let modelListScroll = settingsScrolls.first(where: { $0.frame.height >= 160 && $0.frame.height <= 220 })
+        XCTAssertNotNil(
+            modelListScroll,
+            "SettingsPane must render an explicit-height (~180pt) model list ScrollView instead of collapsing"
+        )
+    }
+
+    @MainActor
+    func testSecretsStoreMigrationPermissionsCorruptBackupAndWriteFailure() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("secrets-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let secretsURL = dir.appendingPathComponent("SlyWriter/secrets.json")
+
+        // 1. First launch without secrets.json -> runs legacy Keychain migration once, normalizes sillytraven -> dzmm, sets 0700/0600
+        var keychainCalls = 0
+        let store1 = SecretsStore(fileURL: secretsURL) { _ in
+            keychainCalls += 1
+            return [
+                "sillytraven": "sk-legacy-dzmm",
+                "deepseek": "sk-ds-123"
+            ]
+        }
+        XCTAssertEqual(keychainCalls, 1)
+        XCTAssertTrue(store1.didMigrateLegacyKeychainOnInit)
+        XCTAssertEqual(store1.token(for: "dzmm"), "sk-legacy-dzmm")
+        XCTAssertEqual(store1.token(for: "deepseek"), "sk-ds-123")
+        XCTAssertFalse(store1.privateProvidersVisible)
+
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: secretsURL.deletingLastPathComponent().path)
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: secretsURL.path)
+        XCTAssertEqual((dirAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        XCTAssertEqual((fileAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        // 2. Second launch when secrets.json exists -> Keychain loader is NEVER called again
+        var secondKeychainCalls = 0
+        let store2 = SecretsStore(fileURL: secretsURL) { _ in
+            secondKeychainCalls += 1
+            return ["openai": "should-not-import"]
+        }
+        XCTAssertEqual(secondKeychainCalls, 0)
+        XCTAssertNil(store2.token(for: "openai"))
+        XCTAssertEqual(store2.token(for: "deepseek"), "sk-ds-123")
+
+        // 3. Corrupt secrets.json -> backed up to secrets.json.bak, surfaces error, starts with empty keys
+        try Data("{not-valid-json".utf8).write(to: secretsURL)
+        let storeCorrupt = SecretsStore(fileURL: secretsURL) { _ in [:] }
+        XCTAssertNotNil(storeCorrupt.lastError)
+        XCTAssertNil(storeCorrupt.token(for: "deepseek"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secretsURL.appendingPathExtension("bak").path))
+
+        // 4. Write failure keeps in-memory token in WorkspaceStore and surfaces secretsStorageError
+        let blockerFile = dir.appendingPathComponent("not-a-directory")
+        try Data("blocker".utf8).write(to: blockerFile)
+        let failingURL = blockerFile.appendingPathComponent("secrets.json")
+        let failingStore = SecretsStore(fileURL: failingURL) { _ in [:] }
+        let ws = WorkspaceStore(secretsStore: failingStore, privateProvidersEnabled: false)
+        let wrote = ws.updateAPIToken("sk-in-memory-only", for: "deepseek")
+        XCTAssertFalse(wrote)
+        XCTAssertEqual(ws.token(for: "deepseek"), "sk-in-memory-only")
+        XCTAssertNotNil(ws.secretsStorageError)
+    }
+
+    func testProviderVisibilityPrecedenceDefaultProviderAndGrandfathering() {
+        // 1. Default provider is public (deepseek), never dzmm
+        XCTAssertEqual(APIConfig.defaultProviderID, "deepseek")
+        XCTAssertEqual(AISettings().providerID, "deepseek")
+
+        // 2. Fresh install hides dzmm
+        let freshVisible = ProviderProfile.visibleCatalog(currentProviderID: "deepseek", privateProvidersEnabled: false)
+        XCTAssertFalse(freshVisible.contains(where: { $0.id == APIConfig.dzmmProviderID }))
+        XCTAssertEqual(freshVisible.first?.id, "deepseek")
+
+        // 3. Visibility precedence: env overrides file in both directions
+        XCTAssertFalse(FeatureFlags.resolvePrivateProvidersEnabled(environment: [:], fileFlag: false))
+        XCTAssertTrue(FeatureFlags.resolvePrivateProvidersEnabled(environment: [:], fileFlag: true))
+        XCTAssertTrue(FeatureFlags.resolvePrivateProvidersEnabled(
+            environment: [FeatureFlags.privateProviderEnvKey: "1"],
+            fileFlag: false
+        ))
+        XCTAssertFalse(FeatureFlags.resolvePrivateProvidersEnabled(
+            environment: [FeatureFlags.privateProviderEnvKey: "0"],
+            fileFlag: true
+        ))
+
+        // 4. Grandfathering: saved dzmm stays visible until user switches away
+        let grandfathered = ProviderProfile.visibleCatalog(currentProviderID: APIConfig.dzmmProviderID, privateProvidersEnabled: false)
+        XCTAssertTrue(grandfathered.contains(where: { $0.id == APIConfig.dzmmProviderID }))
+        let afterSwitch = ProviderProfile.visibleCatalog(currentProviderID: "deepseek", privateProvidersEnabled: false)
+        XCTAssertFalse(afterSwitch.contains(where: { $0.id == APIConfig.dzmmProviderID }))
     }
 }

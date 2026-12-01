@@ -74,7 +74,8 @@ enum PromptAssembler {
 
         case .suggestOnSelection:
             if input.targetArea == .chapters {
-                let task = read(input.root, "prompts/presets/suggest.md") ?? ""
+                let task = readNonEmpty(input.root, "prompts/presets/suggest.md")
+                    ?? ProjectBootstrap.DefaultFiles.defaultSuggestPreset
                 user = """
                 <<<CONTEXT_ABOVE>>>
                 \(input.above)
@@ -102,7 +103,7 @@ enum PromptAssembler {
                 \(input.below)
 
                 ### Task
-                Propose an improved, expanded, or alternative version of <<<SELECTION>>> suited for this \(input.targetArea.title.lowercased()) file, respecting <<<CONTEXT_ABOVE>>>, <<<CONTEXT_BELOW>>>, and established story canon. Output ONLY the replacement text.
+                Critique <<<SELECTION>>> for this \(input.targetArea.title.lowercased()) file in light of <<<CONTEXT_ABOVE>>>, <<<CONTEXT_BELOW>>>, and established story canon. Reply in the document's language within 300–500 words (or 300–500 字) covering **Strengths**, **Weaknesses**, and **3–5 actionable Suggestions** (with at most one brief marked illustrative snippet if helpful).
                 """
             }
         }

@@ -55,7 +55,9 @@ struct CowriterPanel: View {
                     errorBanner
                     outputRegionSection
                 }
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 16) // §5 / R2: >= 16pt bottom safe clearance from Dock / full-screen edge
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
@@ -81,10 +83,6 @@ struct CowriterPanel: View {
         .onChange(of: ws.coworkerTab) { _, _ in
             draftSelection = ""
             showThinking = false
-        }
-        .sheet(isPresented: $ws.showPromptPreview) {
-            PromptPreviewSheet(action: activeTab)
-                .environmentObject(ws)
         }
     }
 
@@ -227,7 +225,7 @@ struct CowriterPanel: View {
                         }
                     }
                 } else {
-                    Text("Highlight a passage in the open chapter or story file to target Suggest here.")
+                    Text("Highlight a passage in the open chapter or story file to critique it here.")
                         .font(.caption)
                         .foregroundStyle(.orange)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -254,7 +252,7 @@ struct CowriterPanel: View {
         return "\(prefixDots)\(before) ▎ \(after)\(suffixDots)"
     }
 
-    // MARK: - Input Region: Steering (§1.2–§1.3)
+    // MARK: - Input Region: Steering
 
     private var inputRegionSection: some View {
         let metrics = TextMetrics.measure(ws.steering.text)
@@ -382,72 +380,72 @@ struct CowriterPanel: View {
         .frame(maxWidth: .infinity, maxHeight: isInputActive ? .infinity : nil, alignment: .topLeading)
     }
 
-    // MARK: - Primary Action Controls
+    // MARK: - Primary Action Controls + Model Popover + Token Ring (§1.4, §4 / R3, R4)
 
     private var actionControlsBar: some View {
         let estimate = ws.windowEstimate(for: activeTab)
+        let task = AITask(coworkerAction: activeTab)
+
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 if activeTab == .continueProse {
                     Button {
                         ws.continueProse()
                     } label: {
-                        Label("Continue from Cursor", systemImage: "play.fill")
+                        Label("Continue", systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(ws.busy)
+                    .help("Continue from cursor in \(ws.activeTargetName ?? "open file")")
                 } else {
                     Button {
                         ws.suggestOnSelection()
                     } label: {
-                        Label("Suggest for Selection", systemImage: "wand.and.stars")
+                        Label("Critique Selection", systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(ws.busy || (ws.activeSelectionSnapshot?.text.isEmpty ?? true))
+                    .help("Analyze strengths, weaknesses, and actionable suggestions for the selected passage")
                 }
 
-                Button {
-                    ws.showPromptPreview = true
-                } label: {
-                    Image(systemName: "eye")
-                }
-                .buttonStyle(.bordered)
-                .help("Preview assembled prompt & token estimate")
-            }
-            .frame(maxWidth: .infinity)
+                ModelSelectorButton(task: task, includeMaxTokens: true)
 
-            HStack(spacing: 6) {
                 if let estimate {
-                    if estimate.isOverWindow {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                    }
-                    Text(estimate.badgeText)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(estimate.isOverWindow ? .orange : .secondary)
-                }
-
-                Spacer(minLength: 4)
-
-                if ws.busy && !ws.isChatBusy {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text("Generating…")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Button("Cancel") {
-                            ws.cancelAI()
-                        }
-                        .font(.caption2)
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
+                    TokenRingGauge(estimate: estimate)
                 }
             }
             .frame(maxWidth: .infinity)
+
+            if let estimate, estimate.isOverWindow {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text("Near or over context window (\(estimate.badgeText))")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if ws.busy && !ws.isChatBusy {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(activeTab == .continueProse ? "Generating prose…" : "Reviewing passage…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel") {
+                        ws.cancelAI()
+                    }
+                    .font(.caption2)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -479,7 +477,7 @@ struct CowriterPanel: View {
         }
     }
 
-    // MARK: - Output Region: Draft & Pinned Scope-Aware Action Row (§1.2–§1.4)
+    // MARK: - Output Region: Draft & Enlarged Wrapping Action Row (§2.4, §5 / R1, R2)
 
     private var outputRegionSection: some View {
         let draftProse = session.current?.prose ?? ""
@@ -503,7 +501,7 @@ struct CowriterPanel: View {
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(isOutputActive ? Color.accentColor : .secondary)
                             .frame(width: 10)
-                        Text("Draft")
+                        Text(activeTab == .suggestOnSelection ? "Critique" : "Draft")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isOutputActive ? .primary : .secondary)
                     }
@@ -511,8 +509,8 @@ struct CowriterPanel: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasAttempts)
-                .help(hasAttempts ? (isOutputActive ? "Draft output active" : "Click to expand Draft") : "No draft generated yet")
-                .accessibilityLabel("Draft section")
+                .help(hasAttempts ? (isOutputActive ? "Output active" : "Click to expand Output") : "No output generated yet")
+                .accessibilityLabel("Output section")
 
                 if hasAttempts {
                     Stepper(
@@ -564,13 +562,13 @@ struct CowriterPanel: View {
 
             if !hasAttempts {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("No draft yet")
+                    Text(activeTab == .suggestOnSelection ? "No critique yet" : "No draft yet")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(
                         activeTab == .continueProse
                         ? "Drafts appear here without changing your open file until you click Insert, → Notes, or → Inspiration."
-                        : "Alternatives appear here without changing your open file until you click Replace, Insert After, or → Notes."
+                        : "Critiques cover strengths, weaknesses, and concrete edits — save to → Notes or quote at your cursor."
                     )
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
@@ -649,19 +647,19 @@ struct CowriterPanel: View {
                 followUpSteerSection
             }
 
-            // Pinned scope-aware action row — never collapsed (§1.2)
-            VStack(alignment: .leading, spacing: 5) {
+            // Pinned scope-aware action row — never collapsed, >= 30pt buttons, wraps on narrow panes (§5 / R2)
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: scope.isSelection ? "selection.pin.in.out" : "doc.plaintext")
                         .font(.caption2)
                         .foregroundStyle(scope.isSelection ? Color.accentColor : .secondary)
-                    Text(hasAttempts ? scope.chipLabel : "Generate a draft to enable actions")
+                    Text(hasAttempts ? scope.chipLabel : "Generate output to enable actions")
                         .font(.caption2.weight(scope.isSelection ? .semibold : .regular))
                         .foregroundStyle(scope.isSelection ? Color.accentColor : .secondary)
                         .lineLimit(1)
                     Spacer()
                 }
-                .help("Select part of the draft to apply actions only to that selection; with nothing selected, actions apply to the whole draft.")
+                .help("Select part of the output to apply actions only to that selection; with nothing selected, actions apply to the whole output.")
 
                 singleActionRow(scope: scope, disabled: ws.busy || !hasAttempts || isDraftEmpty)
             }
@@ -691,63 +689,82 @@ struct CowriterPanel: View {
     private func singleActionRow(scope: DraftActionScope, disabled: Bool) -> some View {
         let targetText = scope.targetText
         if activeTab == .continueProse {
-            HStack(spacing: 6) {
-                Button {
+            WrappingActionRow(spacing: 8, lineSpacing: 8) {
+                resultActionButton(
+                    title: "Insert",
+                    icon: "text.insert",
+                    prominent: true,
+                    help: "\(scope.chipLabel) — inserts at your cursor in \(ws.activeTargetName ?? "the open file")."
+                ) {
                     applyDestination(targetText, .insertAtCursor)
-                } label: {
-                    Label("Insert", systemImage: "text.insert")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .help("\(scope.chipLabel) — inserts at your cursor in \(ws.activeTargetName ?? "the open file").")
 
-                Button("→ Notes") {
+                resultActionButton(
+                    title: "→ Notes",
+                    icon: nil,
+                    prominent: false,
+                    help: "\(scope.chipLabel) — appends to notes/suggestions.md."
+                ) {
                     applyDestination(targetText, .notes)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("\(scope.chipLabel) — appends to notes/suggestions.md.")
 
-                Button("→ Inspiration") {
+                resultActionButton(
+                    title: "→ Inspiration",
+                    icon: nil,
+                    prominent: false,
+                    help: "\(scope.chipLabel) — appends to inspiration/bank.md."
+                ) {
                     applyDestination(targetText, .inspiration)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("\(scope.chipLabel) — appends to inspiration/bank.md.")
             }
             .disabled(disabled)
         } else {
-            let hasTarget = ws.hasValidSuggestTarget
-            let fallbackHint = hasTarget
-                ? "Targets the selected passage in \(ws.activeTargetName ?? "the open file")."
-                : "Original selection changed — will insert at your cursor instead."
-
-            HStack(spacing: 6) {
-                Button {
-                    applyDestination(targetText, .replaceSelection)
-                } label: {
-                    Label("Replace", systemImage: "arrow.triangle.swap")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .help("\(scope.chipLabel). \(fallbackHint)")
-
-                Button("Insert After") {
-                    applyDestination(targetText, .insertAfterSelection)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("\(scope.chipLabel). \(fallbackHint)")
-
-                Button("→ Notes") {
+            // §2.4: Suggest output is editorial critique — → Notes is primary, Insert at Cursor is secondary, no Replace.
+            WrappingActionRow(spacing: 8, lineSpacing: 8) {
+                resultActionButton(
+                    title: "→ Notes",
+                    icon: "note.text.badge.plus",
+                    prominent: true,
+                    help: "\(scope.chipLabel) — saves critique to notes/suggestions.md."
+                ) {
                     applyDestination(targetText, .notes)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("\(scope.chipLabel) — appends to notes/suggestions.md.")
+
+                resultActionButton(
+                    title: "Insert at Cursor",
+                    icon: "text.insert",
+                    prominent: false,
+                    help: "\(scope.chipLabel) — quotes into \(ws.activeTargetName ?? "the open file") at your cursor."
+                ) {
+                    applyDestination(targetText, .insertAtCursor)
+                }
             }
             .disabled(disabled)
         }
+    }
+
+    private func resultActionButton(
+        title: String,
+        icon: String?,
+        prominent: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.callout.weight(.medium))
+                }
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(CowriterActionButtonStyle(prominent: prominent))
+        .controlSize(.regular)
+        .help(help)
+        .accessibilityLabel(title)
     }
 
     private func applyDestination(_ snippet: String, _ dest: DraftDestination) {
@@ -803,7 +820,7 @@ struct CowriterPanel: View {
             }
 
             HStack(spacing: 6) {
-                TextField("Follow-up steer (e.g. shorter, more tension)", text: $followUpText)
+                TextField("Follow-up steer (e.g. shorter, focus on dialogue)", text: $followUpText)
                     .textFieldStyle(.roundedBorder)
                     .font(.caption)
                     .onSubmit { submitSteer() }
@@ -859,19 +876,31 @@ struct CowriterPanel: View {
     }
 }
 
-private struct LayoutIdentifierView: NSViewRepresentable {
-    let id: String
+private struct CowriterActionButtonStyle: ButtonStyle {
+    let prominent: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
-    func makeNSView(context: Context) -> NSView {
-        let v = NSView()
-        v.identifier = NSUserInterfaceItemIdentifier(id)
-        return v
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        let target = NSUserInterfaceItemIdentifier(id)
-        if nsView.identifier != target {
-            nsView.identifier = target
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 12)
+            .frame(minHeight: 30)
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        prominent
+                        ? Color.accentColor.opacity(configuration.isPressed ? 0.82 : 1.0)
+                        : Color(nsColor: .controlBackgroundColor).opacity(configuration.isPressed ? 0.72 : 1.0)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(
+                        prominent ? Color.clear : Color.secondary.opacity(0.28),
+                        lineWidth: 1
+                    )
+            )
+            .opacity(isEnabled ? 1.0 : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }

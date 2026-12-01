@@ -4,6 +4,8 @@ import SwiftUI
 struct ChatTabView: View {
     @EnvironmentObject var ws: WorkspaceStore
     @State private var inputMessage = ""
+    @State private var isComposerFocused = false
+    @State private var measuredComposerHeight: CGFloat = AutoGrowingChatInputView.singleLineHeight
     @State private var showRenameSheet = false
     @State private var renameText = ""
     @State private var isNearBottom = true
@@ -12,6 +14,7 @@ struct ChatTabView: View {
     @State private var isAutoPinning = false
 
     private static let bottomAnchorID = "chat-bottom-anchor"
+    private static let composerBottomChromeHeight: CGFloat = 34
 
     private var messages: [ChatTurn] {
         ws.activeChatSession?.messages ?? []
@@ -22,12 +25,22 @@ struct ChatTabView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            transcriptArea
-            Divider()
-            composerAndSlider
+        GeometryReader { paneGeo in
+            let maxComposerTotalHeight = max(120, floor(paneGeo.size.height * 0.50))
+            let maxTextHeight = max(
+                AutoGrowingChatInputView.threeLineHeight,
+                maxComposerTotalHeight - Self.composerBottomChromeHeight
+            )
+
+            VStack(spacing: 0) {
+                headerBar
+                Divider()
+                transcriptArea
+                Divider()
+                excerptSliderBar
+                composerCard(maxTextHeight: maxTextHeight)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .sheet(isPresented: $showRenameSheet) {
             renameSessionSheet
@@ -101,22 +114,13 @@ struct ChatTabView: View {
             }
             .buttonStyle(.borderless)
             .help("Start a new chat session")
-
-            Button {
-                ws.showPromptPreview = true
-            } label: {
-                Image(systemName: "eye")
-                    .font(.caption)
-            }
-            .buttonStyle(.borderless)
-            .help("Preview assembled chat prompt & token estimate")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    // MARK: - Single-Scroll Conversation Transcript (§3.2)
+    // MARK: - Single-Scroll Conversation Transcript
 
     private var transcriptArea: some View {
         GeometryReader { geo in
@@ -372,44 +376,39 @@ struct ChatTabView: View {
         }
     }
 
-    // MARK: - Composer & Chapter-Context Slider (§3.2)
+    // MARK: - Excerpt Slider Above Composer (§3.1, §4 / R4, R5)
 
-    private var composerAndSlider: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message cowriter… (⌘↩ to send)", text: $inputMessage, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 13.5))
-                    .lineLimit(1 ... 6)
+    private var excerptSliderBar: some View {
+        let estimate = ws.windowEstimate(for: .chat, draftChatMessage: inputMessage)
 
-                if ws.isChatBusy {
-                    Button {
-                        ws.cancelAI()
-                    } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(.red)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Stop generating")
-                    .accessibilityLabel("Stop")
-                } else {
-                    Button {
-                        send()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title3)
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(canSend ? Color.accentColor : .secondary)
-                    .disabled(!canSend)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help("Send message (⌘↩)")
-                    .accessibilityLabel("Send")
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(ws.activeDocument?.isChapter == false ? "\(ws.activeTargetArea?.title ?? "File") excerpt" : "Manuscript excerpt")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                Text(ws.chatContextLimit == 0 ? "Off" : "≤ \(ws.chatContextLimit.formatted()) ch")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+
+                Spacer()
+
+                if let estimate {
+                    TokenRingGauge(estimate: estimate)
                 }
             }
 
-            let estimate = ws.windowEstimate(for: .chat, draftChatMessage: inputMessage)
+            // Standard macOS slider size (full width)
+            Slider(
+                value: Binding(
+                    get: { Double(ws.chatContextLimit) },
+                    set: { ws.chatContextLimit = Int($0) }
+                ),
+                in: 0 ... Double(ChatStore.maxContextChars),
+                step: 500
+            )
+            .frame(maxWidth: .infinity)
+            .help("Caps only the active file excerpt sent with Chat. Prompts, memory chart, worldbook, style, and steering are always included in full.")
 
             if let estimate, estimate.isOverWindow {
                 HStack(spacing: 6) {
@@ -423,39 +422,114 @@ struct ChatTabView: View {
                     Spacer()
                 }
             }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .background(LayoutIdentifierView(id: "chat.excerptSliderBar"))
+    }
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(ws.activeDocument?.isChapter == false ? "\(ws.activeTargetArea?.title ?? "File") excerpt" : "Manuscript excerpt")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Text(ws.chatContextLimit == 0 ? "Off" : "≤ \(ws.chatContextLimit.formatted()) ch")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                    if let estimate {
-                        Text(estimate.badgeText)
-                            .font(.caption2.monospacedDigit().weight(estimate.isOverWindow ? .semibold : .regular))
-                            .foregroundStyle(estimate.isOverWindow ? .orange : .secondary)
-                            .help(estimate.spec.isAssumed
-                                  ? "* Assumed 16K conservative window for unknown model ID \"\(ws.ai.model)\"."
-                                  : "Model context window: \(estimate.spec.contextWindow.formatted()) tokens")
+    // MARK: - Auto-Growing Composer + Model Selector (§3.2–§3.3 / R6, R7)
+
+    private func composerCard(maxTextHeight: CGFloat) -> some View {
+        let targetTextHeight = resolvedComposerTextHeight(maxTextHeight: maxTextHeight)
+        let shouldScrollInput = measuredComposerHeight > maxTextHeight + 1
+
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                ZStack(alignment: .topLeading) {
+                    AutoGrowingChatInputView(
+                        text: $inputMessage,
+                        allowVerticalScroll: shouldScrollInput,
+                        onFocusChange: { focused in
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                isComposerFocused = focused
+                            }
+                        },
+                        onMeasuredHeightChange: { newHeight in
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                measuredComposerHeight = newHeight
+                            }
+                        },
+                        onSend: {
+                            send()
+                        }
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: targetTextHeight)
+
+                    if inputMessage.isEmpty {
+                        Text("Message cowriter… (⌘↩ to send)")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 7)
+                            .allowsHitTesting(false)
                     }
                 }
-                Slider(
-                    value: Binding(
-                        get: { Double(ws.chatContextLimit) },
-                        set: { ws.chatContextLimit = Int($0) }
-                    ),
-                    in: 0 ... Double(ChatStore.maxContextChars),
-                    step: 500
-                )
-                .controlSize(.mini)
-                .help("Caps only the active file excerpt sent with Chat. Prompts, memory chart, worldbook, style, and steering are always included in full.")
+
+                // Bottom-right bar: model display to the left of Send / Stop (§3.3 / R7)
+                HStack(spacing: 8) {
+                    Spacer(minLength: 4)
+
+                    ModelSelectorButton(task: .chat, includeMaxTokens: false)
+
+                    if ws.isChatBusy {
+                        Button {
+                            ws.cancelAI()
+                        } label: {
+                            Image(systemName: "stop.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.red)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Stop generating")
+                        .accessibilityLabel("Stop")
+                    } else {
+                        Button {
+                            send()
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title3)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(canSend ? Color.accentColor : .secondary)
+                        .disabled(!canSend)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .help("Send message (⌘↩)")
+                        .accessibilityLabel("Send")
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 5)
             }
+            .padding(4)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(nsColor: .textBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(
+                        isComposerFocused ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.22),
+                        lineWidth: 1
+                    )
+            )
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 16)
         .background(Color(nsColor: .windowBackgroundColor))
+        .animation(.easeInOut(duration: 0.15), value: targetTextHeight)
+    }
+
+    private func resolvedComposerTextHeight(maxTextHeight: CGFloat) -> CGFloat {
+        if inputMessage.isEmpty && !isComposerFocused {
+            return AutoGrowingChatInputView.singleLineHeight
+        }
+        let expanded = max(AutoGrowingChatInputView.threeLineHeight, measuredComposerHeight)
+        return min(maxTextHeight, expanded)
     }
 
     private var canSend: Bool {
@@ -466,6 +540,7 @@ struct ChatTabView: View {
         let msg = inputMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !msg.isEmpty, !ws.busy else { return }
         inputMessage = ""
+        measuredComposerHeight = AutoGrowingChatInputView.singleLineHeight
         ws.sendChatMessage(msg)
     }
 
@@ -521,7 +596,7 @@ struct ChatTabView: View {
     }()
 }
 
-// MARK: - Conversation Bubble Row (§3.2)
+// MARK: - Conversation Bubble Row
 
 struct ChatBubbleRow: View {
     let turn: ChatTurn

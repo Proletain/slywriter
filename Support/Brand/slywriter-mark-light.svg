@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">slywriter light mark</title>
+  <desc id="desc">Light mode: two symmetrical, intertwined Liquid Glass "S" ribbons laid at 45 degrees with a top-to-bottom fade over a frosted ice-sky gradient.</desc>
+  <defs>
+    <!-- Top-to-bottom faded light ice-sky background -->
+    <linearGradient id="bg-fade-light" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F4FAFC"/>
+      <stop offset="0.52" stop-color="#DAEEF6"/>
+      <stop offset="1" stop-color="#ADD2E3"/>
+    </linearGradient>
+
+    <!-- Squircle glass rim -->
+    <linearGradient id="rim-grad-light" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.65"/>
+      <stop offset="1" stop-color="#7AB8D1" stop-opacity="0.45"/>
+    </linearGradient>
+
+    <!-- Top-to-bottom fade mask for the 2S emblem -->
+    <linearGradient id="vertical-fade-mask-grad-light" x1="256" y1="80" x2="256" y2="432" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.82"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.28"/>
+    </linearGradient>
+    <mask id="up-to-down-fade-light">
+      <rect width="512" height="512" fill="url(#vertical-fade-mask-grad-light)"/>
+    </mask>
+
+    <!-- Uniform Light Liquid Glass ribbon fills -->
+    <linearGradient id="glass-s1-light" x1="188" y1="88" x2="324" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0D6E8E" stop-opacity="0.72"/>
+      <stop offset="0.5" stop-color="#198AAD" stop-opacity="0.48"/>
+      <stop offset="1" stop-color="#2FA4C7" stop-opacity="0.38"/>
+    </linearGradient>
+
+    <linearGradient id="glass-s2-light" x1="324" y1="88" x2="188" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#157D9E" stop-opacity="0.68"/>
+      <stop offset="0.5" stop-color="#2497BA" stop-opacity="0.48"/>
+      <stop offset="1" stop-color="#2FA4C7" stop-opacity="0.38"/>
+    </linearGradient>
+
+    <!-- Specular rim highlight along the glass ribbons -->
+    <linearGradient id="glass-specular-light" x1="256" y1="88" x2="256" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="1" stop-color="#E6F7FC" stop-opacity="0.45"/>
+    </linearGradient>
+
+    <filter id="ribbon-shadow-light" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0A3852" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- Squircle base -->
+  <rect width="512" height="512" rx="112" fill="url(#bg-fade-light)"/>
+  <rect x="2" y="2" width="508" height="508" rx="110" fill="none" stroke="url(#rim-grad-light)" stroke-width="2.5"/>
+
+  <!-- Two congruent, rhythmically braided "S" Liquid Glass ribbons laid at 45 degrees with top-to-bottom fade -->
+  <g mask="url(#up-to-down-fade-light)">
+    <g transform="rotate(45 256 256)" filter="url(#ribbon-shadow-light)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Ribbon 1 (S1) -->
+      <path d="M212 88 C232 108, 256 116, 256 128 C256 144, 324 156, 324 192 C324 228, 256 240, 256 256 C256 272, 188 284, 188 320 C188 356, 256 368, 256 384 C256 396, 280 404, 300 424"
+            stroke="url(#glass-s1-light)" stroke-width="26"/>
+      <path d="M212 88 C232 108, 256 116, 256 128 C256 144, 324 156, 324 192 C324 228, 256 240, 256 256 C256 272, 188 284, 188 320 C188 356, 256 368, 256 384 C256 396, 280 404, 300 424"
+            stroke="url(#glass-specular-light)" stroke-width="2.5" opacity="0.9"/>
+
+      <!-- Ribbon 2 (S2) -->
+      <path d="M300 88 C280 108, 256 116, 256 128 C256 144, 188 156, 188 192 C188 228, 256 240, 256 256 C256 272, 324 284, 324 320 C324 356, 256 368, 256 384 C256 396, 232 404, 212 424"
+            stroke="url(#glass-s2-light)" stroke-width="26"/>
+      <path d="M300 88 C280 108, 256 116, 256 128 C256 144, 188 156, 188 192 C188 228, 256 240, 256 256 C256 272, 324 284, 324 320 C324 356, 256 368, 256 384 C256 396, 232 404, 212 424"
+            stroke="url(#glass-specular-light)" stroke-width="2.5" opacity="0.9"/>
+    </g>
+  </g>
+</svg>
