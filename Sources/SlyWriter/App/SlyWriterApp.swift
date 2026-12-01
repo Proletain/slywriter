@@ -2,14 +2,16 @@ import SwiftUI
 
 @main
 struct SlyWriterApp: App {
+    @NSApplicationDelegateAdaptor(SlyWriterAppDelegate.self) private var appDelegate
     @StateObject private var workspace = WorkspaceStore()
     @AppStorage("slywriter.editor.fontSize") private var editorFontSize: Double = 15
 
     var body: some Scene {
-        WindowGroup(workspace.project.map { "slywriter — \($0.title)" } ?? "slywriter") {
+        Window("slywriter", id: MainWindowCoordinator.mainWindowID) {
             RootView()
                 .environmentObject(workspace)
                 .frame(minWidth: 820, minHeight: 560)
+                .background(MainWindowBridgeView(workspace: workspace))
         }
         .defaultSize(width: 1280, height: 780)
         .commands {

@@ -1109,4 +1109,238 @@ final class SlyWriterTests: XCTestCase {
         XCTAssertEqual(ws.activeChatSession?.messages.last?.content, "The foghorn sounded twice across the pier.")
         XCTAssertEqual(ws.activeChatSession?.messages.last?.thinking, "Replanning beat")
     }
+
+    @MainActor
+    func testWindowLifecycleCloseFlushSaveFailureAndDockReopen() async throws {
+        func pump(_ s: TimeInterval = 0.08) {
+            RunLoop.main.run(until: Date().addingTimeInterval(s))
+        }
+
+        let coord = MainWindowCoordinator.shared
+        coord.resetForTesting()
+        defer { coord.resetForTesting() }
+
+        let appDelegate = SlyWriterAppDelegate()
+        XCTAssertFalse(
+            appDelegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared),
+            "⌘W closing the last window must never terminate the app"
+        )
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        let chapterURL = try XCTUnwrap(ws.currentChapter?.url)
+
+        // Single-window scene simulator mirroring SwiftUI Window("slywriter", id: "main")
+        var createdMainWindows: [NSWindow] = []
+        let presentSingleMainWindow: () -> NSWindow = {
+            if let existing = createdMainWindows.first(where: { $0.isVisible || $0.isMiniaturized }) {
+                return existing
+            }
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            w.isReleasedWhenClosed = false
+            let title = ws.project.map { "slywriter — \($0.title)" } ?? "slywriter"
+            coord.attach(window: w, workspace: ws, title: title)
+            w.makeKeyAndOrderFront(nil)
+            createdMainWindows.append(w)
+            return w
+        }
+        coord.openWindowAction = { id in
+            XCTAssertEqual(id, MainWindowCoordinator.mainWindowID)
+            _ = presentSingleMainWindow()
+        }
+        defer {
+            for w in createdMainWindows { w.orderOut(nil) }
+        }
+
+        // 1. Make an unsaved edit and press ⌘W (performClose) -> flushes to disk, resets to Home, closes window
+        let win1 = presentSingleMainWindow()
+        XCTAssertTrue(win1.isVisible)
+        ws.chapterBody += "\n\nFLUSHED_BEFORE_CMD_W."
+        win1.performClose(nil)
+        pump()
+
+        XCTAssertFalse(win1.isVisible, "Main window should close on ⌘W")
+        XCTAssertNil(ws.project, "Closing window ends session so reopen lands at Home")
+        let diskAfterClose = try String(contentsOf: chapterURL, encoding: .utf8)
+        XCTAssertTrue(diskAfterClose.contains("FLUSHED_BEFORE_CMD_W."))
+
+        // 2. Settings window open + main window closed -> Dock click (hasVisibleWindows: true) restores main window at Home
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 50, y: 50, width: 520, height: 380),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        settingsWindow.makeKeyAndOrderFront(nil)
+        defer { settingsWindow.orderOut(nil) }
+
+        _ = appDelegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: true)
+        pump()
+
+        let win2 = try XCTUnwrap(coord.findMainWindow())
+        XCTAssertTrue(win2.isVisible, "Dock click must restore main window even when Settings window is visible")
+        XCTAssertNil(ws.project, "Reopened main window starts at Home")
+
+        // 3. Repeated ⌘W / Dock cycles never accumulate multiple visible main windows
+        for _ in 0 ..< 3 {
+            coord.findMainWindow()?.performClose(nil)
+            pump(0.03)
+            XCTAssertNil(coord.findMainWindow())
+            _ = appDelegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false)
+            pump(0.03)
+            let visibleMains = createdMainWindows.filter { $0.isVisible }
+            XCTAssertEqual(visibleMains.count, 1, "At most one main window may be visible after repeated ⌘W / Dock cycles")
+        }
+
+        // 4. Save failure on ⌘W cancels close and surfaces PendingSwitchRequest(.closeWindow)
+        await ws.open(dir)
+        let activeWin = try XCTUnwrap(coord.findMainWindow())
+        let chaptersDir = chapterURL.deletingLastPathComponent()
+        ws.chapterBody += "\n\nUNSAVED_READONLY_LINE."
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: chaptersDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: chaptersDir.path) }
+
+        activeWin.performClose(nil)
+        pump()
+
+        XCTAssertTrue(activeWin.isVisible, "Window close must be cancelled when flushing pending saves fails")
+        XCTAssertEqual(ws.pendingSwitch?.target, .closeWindow)
+
+        // Restore write permission -> Retry Save succeeds and closes window cleanly
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: chaptersDir.path)
+        XCTAssertTrue(ws.flushAllPendingSaves())
+        ws.cancelPendingSwitch()
+        ws.closeProject(forceDiscard: true)
+        coord.forceCloseMainWindow()
+        pump()
+        XCTAssertFalse(activeWin.isVisible)
+    }
+
+    @MainActor
+    func testCowriterFocusDrivenRegionsExpandCollapseScrollbarsAndTabPersistence() async throws {
+        func collectSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+            var found: [T] = []
+            if let match = root as? T { found.append(match) }
+            for sub in root.subviews {
+                found.append(contentsOf: collectSubviews(of: type, in: sub))
+            }
+            return found
+        }
+        func pump(_ s: TimeInterval = 0.22) async throws {
+            try await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000))
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+        ws.coworkerTab = .continueProse
+
+        let host = NSHostingView(rootView: CowriterPanel().environmentObject(ws))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 540),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        try await pump()
+
+        // 1. Opening with no draft -> Input is active and fills available vertical space; pinned action row is visible inside bounds
+        XCTAssertEqual(ws.activeCowriterRegion(for: .continueProse), .input)
+        let actionRowID = NSUserInterfaceItemIdentifier("cowriter.pinnedActionRow")
+        let initialActionRow = try XCTUnwrap(
+            collectSubviews(of: NSView.self, in: host).first(where: { $0.identifier == actionRowID }),
+            "Pinned action row must stay visible even before a draft exists"
+        )
+        XCTAssertGreaterThan(initialActionRow.frame.height, 28)
+        XCTAssertTrue(host.bounds.intersects(initialActionRow.convert(initialActionRow.bounds, to: host)))
+
+        // 2. New draft arrives -> automatically expands Output and collapses Input to ~48pt
+        let longDraft = String(repeating: "Rain hammered the slate roofs above the lantern-lit alley. ", count: 35)
+        ws.continueSession.push(action: .continueProse, prose: longDraft, thinking: nil, raw: longDraft)
+        try await pump(0.28)
+
+        XCTAssertEqual(ws.activeCowriterRegion(for: .continueProse), .output)
+        let draftTV = try XCTUnwrap(collectSubviews(of: FocusableDraftNSTextView.self, in: host).first)
+        let draftScroll = try XCTUnwrap(draftTV.enclosingScrollView)
+        XCTAssertTrue(draftScroll.hasVerticalScroller, "Active Output region must show a vertical scrollbar")
+        XCTAssertGreaterThan(draftScroll.frame.height, 140, "Active Output region must expand to fill the pane")
+        XCTAssertGreaterThan(draftScroll.frame.width, 330, "Output region must span full pane width")
+
+        // Find Steering's NSScrollView (distinct from Draft's NSScrollView)
+        let steeringTV = try XCTUnwrap(collectSubviews(of: FocusableSteeringNSTextView.self, in: host).first)
+        let steeringScroll = try XCTUnwrap(steeringTV.enclosingScrollView)
+        XCTAssertFalse(steeringScroll.hasVerticalScroller, "Collapsed Input region must show no scrollbar")
+        XCTAssertLessThanOrEqual(steeringScroll.frame.height, 56, "Inactive Input region must collapse to ~1.5 lines (~48pt)")
+        XCTAssertGreaterThan(steeringScroll.frame.width, 330, "Input region must span full pane width")
+
+        // 3. Window height resize -> active Output absorbs the delta while collapsed Input stays fixed
+        let prevDraftHeight = draftScroll.frame.height
+        let prevSteeringHeight = steeringScroll.frame.height
+        window.setContentSize(NSSize(width: 380, height: 700))
+        try await pump(0.2)
+        XCTAssertGreaterThan(draftScroll.frame.height, prevDraftHeight + 120, "Active region must absorb window height growth")
+        XCTAssertEqual(steeringScroll.frame.height, prevSteeringHeight, accuracy: 2.0, "Collapsed region height must remain fixed")
+
+        // 4. Focusing Steering -> expands Input (with scrollbar) and collapses Output (hiding Output scrollbar, keeping action row visible)
+        _ = window.makeFirstResponder(steeringTV)
+        try await pump(0.28)
+
+        XCTAssertEqual(ws.activeCowriterRegion(for: .continueProse), .input)
+        XCTAssertTrue(steeringScroll.hasVerticalScroller, "Active Input region must show a vertical scrollbar")
+        XCTAssertGreaterThan(steeringScroll.frame.height, 220, "Active Input region must expand to fill the pane")
+        XCTAssertLessThanOrEqual(draftScroll.frame.height, 56, "Collapsed Output region must shrink to ~48pt")
+        XCTAssertFalse(draftScroll.hasVerticalScroller, "Collapsed Output region must show no scrollbar")
+        let collapsedActionRow = try XCTUnwrap(
+            collectSubviews(of: NSView.self, in: host).first(where: { $0.identifier == actionRowID }),
+            "Action row stays visible when Output is collapsed"
+        )
+        XCTAssertGreaterThan(collapsedActionRow.frame.height, 28)
+        XCTAssertTrue(host.bounds.contains(collapsedActionRow.convert(collapsedActionRow.bounds, to: host)))
+
+        // 5. Clicking/focusing Draft -> expands Output again, and selection keeps Output active
+        _ = window.makeFirstResponder(draftTV)
+        try await pump(0.28)
+        XCTAssertEqual(ws.activeCowriterRegion(for: .continueProse), .output)
+        XCTAssertTrue(draftScroll.hasVerticalScroller)
+        XCTAssertFalse(steeringScroll.hasVerticalScroller)
+        XCTAssertGreaterThan(draftScroll.frame.height, 220)
+
+        draftTV.setSelectedRange(NSRange(location: 0, length: 12))
+        NotificationCenter.default.post(name: NSTextView.didChangeSelectionNotification, object: draftTV)
+        try await pump(0.1)
+        XCTAssertEqual(ws.activeCowriterRegion(for: .continueProse), .output, "Selecting inside draft must not collapse Output")
+
+        // 6. Switching Continue <-> Suggest preserves each tab's last active region (defaulting to Input when empty)
+        ws.setActiveCowriterRegion(.input, for: .continueProse)
+        ws.coworkerTab = .suggestOnSelection
+        try await pump(0.1)
+        XCTAssertEqual(ws.activeCowriterRegion(for: .suggestOnSelection), .input, "Empty Suggest tab defaults to Input")
+
+        ws.suggestSession.push(action: .suggestOnSelection, prose: "Suggested sharper dialogue.", thinking: nil, raw: "Suggested sharper dialogue.")
+        try await pump(0.15)
+        XCTAssertEqual(ws.activeCowriterRegion(for: .suggestOnSelection), .output, "New Suggest draft activates Output on Suggest")
+
+        ws.coworkerTab = .continueProse
+        try await pump(0.1)
+        XCTAssertEqual(ws.activeCowriterRegion(for: .continueProse), .input, "Switching back to Continue preserves Continue's last active region (.input)")
+
+        ws.coworkerTab = .suggestOnSelection
+        try await pump(0.1)
+        XCTAssertEqual(ws.activeCowriterRegion(for: .suggestOnSelection), .output, "Switching back to Suggest preserves Suggest's last active region (.output)")
+    }
 }

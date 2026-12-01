@@ -10,10 +10,13 @@ swift build -c "$CONFIG"
 [[ -f "$BIN" ]] || { echo "Missing $BIN" >&2; exit 1; }
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/SlyWriter"
 chmod +x "$APP/Contents/MacOS/SlyWriter"
 cp "$ROOT/Support/Info.plist" "$APP/Contents/Info.plist"
+if [[ -f "$ROOT/Support/AppIcon.icns" ]]; then
+  cp "$ROOT/Support/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
 codesign -f -s - --entitlements "$ROOT/Support/SlyWriter.entitlements" "$APP" 2>/dev/null \
   || codesign -f -s - "$APP" 2>/dev/null || true
 

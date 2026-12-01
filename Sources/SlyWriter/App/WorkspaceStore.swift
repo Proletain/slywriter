@@ -113,6 +113,11 @@ struct PendingOverWindowRequest: Identifiable, Equatable {
     let estimate: ContextWindowEstimate
 }
 
+enum CowriterRegion: String, Hashable {
+    case input
+    case output
+}
+
 struct PendingSwitchRequest: Identifiable, Equatable {
     let id = UUID()
     enum Target: Equatable {
@@ -120,6 +125,7 @@ struct PendingSwitchRequest: Identifiable, Equatable {
         case auxiliary(ProjectFileItem)
         case openProject(URL)
         case closeProject
+        case closeWindow
     }
     let target: Target
     let errorMessage: String
@@ -164,6 +170,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var ai = AISettings.load()
     @Published var steering = Steering()
     @Published var coworkerTab: CoworkerAction = .continueProse
+    @Published private(set) var cowriterTabRegions: [CoworkerAction: CowriterRegion] = [:]
     @Published var continueSession = DraftSession()
     @Published var suggestSession = DraftSession()
     @Published var chatSessions: [ChatSessionRecord] = []
@@ -262,6 +269,31 @@ final class WorkspaceStore: ObservableObject {
 
     var activeSession: DraftSession {
         coworkerTab == .suggestOnSelection ? suggestSession : continueSession
+    }
+
+    /// Resolves the active Cowriter region (`input` vs `output`) for `tab` (§1.2).
+    func activeCowriterRegion(for tab: CoworkerAction? = nil) -> CowriterRegion {
+        let targetTab = tab ?? coworkerTab
+        let targetSession = targetTab == .suggestOnSelection ? suggestSession : continueSession
+        guard !targetSession.attempts.isEmpty else {
+            return .input
+        }
+        return cowriterTabRegions[targetTab] ?? .output
+    }
+
+    func setActiveCowriterRegion(_ region: CowriterRegion, for tab: CoworkerAction? = nil) {
+        let targetTab = tab ?? coworkerTab
+        guard targetTab != .chat else { return }
+        let targetSession = targetTab == .suggestOnSelection ? suggestSession : continueSession
+        if region == .output && targetSession.attempts.isEmpty {
+            cowriterTabRegions[targetTab] = .input
+        } else {
+            cowriterTabRegions[targetTab] = region
+        }
+    }
+
+    func resetCowriterRegionsOnPaneOpen() {
+        cowriterTabRegions.removeAll()
     }
 
     var hasAPIKey: Bool {
@@ -694,6 +726,7 @@ final class WorkspaceStore: ObservableObject {
         auxiliarySelectionSnapshot = nil
         continueSession.reset()
         suggestSession.reset()
+        cowriterTabRegions.removeAll()
         steering = Steering()
         memoryProposal = nil
         aiError = nil
@@ -796,6 +829,9 @@ final class WorkspaceStore: ObservableObject {
             Task { await open(url, forceDiscardOnSaveError: true) }
         case .closeProject:
             closeProject(forceDiscard: true)
+        case .closeWindow:
+            closeProject(forceDiscard: true)
+            MainWindowCoordinator.shared.forceCloseMainWindow()
         }
     }
 

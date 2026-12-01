@@ -170,6 +170,7 @@ struct ChapterTextView: NSViewRepresentable {
     }
 
     final class Coord: NSObject, NSTextViewDelegate {
+        var textStorage: NSTextStorage?
         weak var view: NSTextView?
         var onSelectionChange: (Int, NSRange?) -> Void
         @Binding var text: String
@@ -273,33 +274,222 @@ enum DraftActionScope: Equatable {
     }
 }
 
+final class FocusableSteeringNSTextView: NSTextView {
+    var isCollapsedRegion: Bool = false
+    var onActivateFocus: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            let cb = onActivateFocus
+            DispatchQueue.main.async { cb?() }
+        }
+        return accepted
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let cb = onActivateFocus
+        DispatchQueue.main.async { cb?() }
+        super.mouseDown(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if isCollapsedRegion {
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
+struct SteeringTextView: NSViewRepresentable {
+    @Binding var text: String
+    var isCollapsed: Bool = false
+    var focusSerial: Int = 0
+    var onFocus: (() -> Void)? = nil
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 140))
+        scroll.hasVerticalScroller = !isCollapsed
+        scroll.hasHorizontalScroller = false
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .textBackgroundColor
+
+        let storage = NSTextStorage()
+        context.coordinator.textStorage = storage
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 300, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+
+        let tv = FocusableSteeringNSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 140), textContainer: container)
+        tv.minSize = NSSize(width: 0, height: 48)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isCollapsedRegion = isCollapsed
+        tv.onActivateFocus = onFocus
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isRichText = false
+        tv.allowsUndo = true
+        tv.importsGraphics = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        let resolvedFont = NSFont.systemFont(ofSize: 13.5, weight: .regular)
+        tv.font = resolvedFont
+        tv.textColor = .textColor
+        tv.backgroundColor = .textBackgroundColor
+        tv.insertionPointColor = .textColor
+        tv.textContainerInset = NSSize(width: 10, height: 8)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.setAccessibilityLabel("Steering input")
+        tv.string = text
+        tv.delegate = context.coordinator
+        scroll.documentView = tv
+
+        context.coordinator.view = tv
+        context.coordinator.lastFocusSerial = focusSerial
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let tv = scroll.documentView as? FocusableSteeringNSTextView else { return }
+        if scroll.hasVerticalScroller != !isCollapsed {
+            scroll.hasVerticalScroller = !isCollapsed
+        }
+        tv.isCollapsedRegion = isCollapsed
+        tv.onActivateFocus = onFocus
+        if !context.coordinator.wasCollapsed && isCollapsed, tv.window?.firstResponder === tv {
+            tv.window?.makeFirstResponder(nil)
+        }
+        context.coordinator.wasCollapsed = isCollapsed
+
+        if tv.string != text && !context.coordinator.isProgrammaticSync {
+            if tv.window?.firstResponder !== tv {
+                context.coordinator.isProgrammaticSync = true
+                tv.string = text
+                context.coordinator.isProgrammaticSync = false
+            } else if text.isEmpty {
+                // Handle explicit Clear button while focused
+                context.coordinator.isProgrammaticSync = true
+                tv.string = ""
+                context.coordinator.isProgrammaticSync = false
+            }
+        }
+
+        if context.coordinator.lastFocusSerial != focusSerial {
+            context.coordinator.lastFocusSerial = focusSerial
+            DispatchQueue.main.async {
+                tv.window?.makeFirstResponder(tv)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coord { Coord(parent: self) }
+
+    final class Coord: NSObject, NSTextViewDelegate {
+        var parent: SteeringTextView
+        var textStorage: NSTextStorage?
+        weak var view: NSTextView?
+        var lastFocusSerial: Int = 0
+        var wasCollapsed = false
+        var isProgrammaticSync = false
+
+        init(parent: SteeringTextView) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard !isProgrammaticSync, let tv = view else { return }
+            let updated = tv.string
+            let onFocus = parent.onFocus
+            parent.text = updated
+            DispatchQueue.main.async {
+                onFocus?()
+            }
+        }
+    }
+}
+
+final class FocusableDraftNSTextView: NSTextView {
+    var isCollapsedRegion: Bool = false
+    var onActivateFocus: (() -> Void)?
+
+    override var acceptsFirstResponder: Bool { isSelectable }
+
+    override func becomeFirstResponder() -> Bool {
+        if isEditable || selectedRange().length > 0 {
+            _ = super.becomeFirstResponder()
+        }
+        guard isSelectable else { return false }
+        let cb = onActivateFocus
+        DispatchQueue.main.async { cb?() }
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let cb = onActivateFocus
+        DispatchQueue.main.async { cb?() }
+        super.mouseDown(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if isCollapsedRegion {
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
 struct DraftTextView: NSViewRepresentable {
     let text: String
     let action: CoworkerAction
+    var isCollapsed: Bool = false
     var clearSelectionSerial: Int = 0
     var onSelectionTextChange: (String) -> Void
+    var onFocus: (() -> Void)? = nil
     var onPick: (String, DraftDestination) -> Void
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        scroll.hasVerticalScroller = !isCollapsed
+        scroll.hasHorizontalScroller = false
         scroll.borderType = .noBorder
         scroll.drawsBackground = true
         scroll.backgroundColor = .controlBackgroundColor
 
-        let tv = NSTextView()
+        let storage = NSTextStorage()
+        context.coordinator.textStorage = storage
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 300, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+
+        let tv = FocusableDraftNSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 180), textContainer: container)
+        tv.minSize = NSSize(width: 0, height: 48)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isCollapsedRegion = isCollapsed
+        tv.onActivateFocus = onFocus
+        if !context.coordinator.wasCollapsed && isCollapsed, tv.window?.firstResponder === tv {
+            tv.window?.makeFirstResponder(nil)
+        }
+        context.coordinator.wasCollapsed = isCollapsed
         tv.isEditable = false
         tv.isSelectable = true
+        tv.isRichText = false
         tv.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
         tv.textColor = .textColor
         tv.backgroundColor = .controlBackgroundColor
-        tv.textContainerInset = NSSize(width: 10, height: 10)
+        tv.textContainerInset = NSSize(width: 10, height: 8)
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
-        tv.textContainer?.widthTracksTextView = true
-        tv.delegate = context.coordinator
+        tv.setAccessibilityLabel("Draft output")
         tv.string = text
+        tv.delegate = context.coordinator
         scroll.documentView = tv
 
         context.coordinator.view = tv
@@ -311,7 +501,16 @@ struct DraftTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let tv = scroll.documentView as? NSTextView else { return }
+        guard let tv = scroll.documentView as? FocusableDraftNSTextView else { return }
+        if scroll.hasVerticalScroller != !isCollapsed {
+            scroll.hasVerticalScroller = !isCollapsed
+        }
+        tv.isCollapsedRegion = isCollapsed
+        tv.onActivateFocus = onFocus
+        if !context.coordinator.wasCollapsed && isCollapsed, tv.window?.firstResponder === tv {
+            tv.window?.makeFirstResponder(nil)
+        }
+        context.coordinator.wasCollapsed = isCollapsed
         context.coordinator.onPick = onPick
         context.coordinator.onSelectionTextChange = onSelectionTextChange
         if context.coordinator.lastAction != action {
@@ -321,11 +520,13 @@ struct DraftTextView: NSViewRepresentable {
         if tv.string != text {
             tv.string = text
             tv.setSelectedRange(NSRange(location: 0, length: 0))
-            onSelectionTextChange("")
+            context.coordinator.lastReportedSelection = ""
+            DispatchQueue.main.async { onSelectionTextChange("") }
         } else if context.coordinator.lastClearSerial != clearSelectionSerial {
             context.coordinator.lastClearSerial = clearSelectionSerial
             tv.setSelectedRange(NSRange(location: 0, length: 0))
-            onSelectionTextChange("")
+            context.coordinator.lastReportedSelection = ""
+            DispatchQueue.main.async { onSelectionTextChange("") }
         }
     }
 
@@ -365,9 +566,12 @@ struct DraftTextView: NSViewRepresentable {
     }
 
     final class Coord: NSObject, NSTextViewDelegate {
+        var textStorage: NSTextStorage?
         weak var view: NSTextView?
         var lastAction: CoworkerAction
         var lastClearSerial: Int = 0
+        var wasCollapsed = false
+        var lastReportedSelection: String = ""
         var onPick: ((String, DraftDestination) -> Void)?
         var onSelectionTextChange: ((String) -> Void)?
 
@@ -376,7 +580,11 @@ struct DraftTextView: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            onSelectionTextChange?(sel())
+            let current = sel()
+            guard current != lastReportedSelection else { return }
+            lastReportedSelection = current
+            let cb = onSelectionTextChange
+            DispatchQueue.main.async { cb?(current) }
         }
 
         private func sel() -> String {
@@ -448,6 +656,7 @@ struct BubbleTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> IntrinsicBubbleNSTextView {
         let storage = NSTextStorage()
+        context.coordinator.textStorage = storage
         let layout = NSLayoutManager()
         storage.addLayoutManager(layout)
 
@@ -557,6 +766,7 @@ struct BubbleTextView: NSViewRepresentable {
     }
 
     final class Coord: NSObject, NSTextViewDelegate {
+        var textStorage: NSTextStorage?
         weak var view: NSTextView?
         var lastRenderedText: String = ""
         var lastClearSerial: Int = 0

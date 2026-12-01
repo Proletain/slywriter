@@ -62,8 +62,8 @@ struct RootView: View {
                     }
                 }
 
-                // Surface status feedback even on HomeView, when Cowriter is hidden, or in Chat tab (no banner row).
-                if let toast = ws.actionFeedback, (ws.project == nil || !layout.showCowriter || ws.coworkerTab == .chat) {
+                // Surface status feedback as a non-shifting floating toast across HomeView and all workspace tabs.
+                if let toast = ws.actionFeedback {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
@@ -161,9 +161,10 @@ struct RootView: View {
             await ws.refreshRemoteModelCatalogOnce()
         }
         .alert(item: $ws.pendingSwitch) { req in
-            Alert(
+            let isClosingWindow = req.target == .closeWindow
+            return Alert(
                 title: Text("Unsaved Changes Could Not Be Saved"),
-                message: Text("\(req.errorMessage)\n\nRetry saving before switching, or discard your unsaved edits."),
+                message: Text("\(req.errorMessage)\n\nRetry saving before \(isClosingWindow ? "closing" : "switching"), or discard your unsaved edits."),
                 primaryButton: .default(Text("Retry Save")) {
                     if ws.flushAllPendingSaves() {
                         ws.cancelPendingSwitch()
@@ -172,10 +173,13 @@ struct RootView: View {
                         case .auxiliary(let item): ws.selectAuxiliaryFile(item)
                         case .openProject(let url): Task { await ws.open(url) }
                         case .closeProject: ws.closeProject()
+                        case .closeWindow:
+                            ws.closeProject(forceDiscard: true)
+                            MainWindowCoordinator.shared.forceCloseMainWindow()
                         }
                     }
                 },
-                secondaryButton: .destructive(Text("Discard & Switch")) {
+                secondaryButton: .destructive(Text(isClosingWindow ? "Discard & Close" : "Discard & Switch")) {
                     ws.resolvePendingSwitchDiscard()
                 }
             )
