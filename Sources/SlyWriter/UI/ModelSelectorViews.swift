@@ -14,6 +14,10 @@ struct ModelSelectorButton: View {
         ws.ai.model(for: task)
     }
 
+    private var activeProviderID: String {
+        ws.ai.providerID(for: task)
+    }
+
     private var differsFromGlobal: Bool {
         ws.ai.hasTaskOverride(for: task)
     }
@@ -55,8 +59,12 @@ struct ModelSelectorButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(differsFromGlobal ? "\(task.title) model: \(activeModelID) (custom override)" : "\(task.title) model: \(activeModelID)")
-        .accessibilityLabel("\(task.title) model: \(activeModelID)")
+        .help(
+            differsFromGlobal
+            ? "\(task.title) model: \(activeModelID) (\(ProviderProfile.find(activeProviderID).label), custom override)"
+            : "\(task.title) model: \(activeModelID) (\(ProviderProfile.find(activeProviderID).label))"
+        )
+        .accessibilityLabel("\(task.title) model: \(activeModelID) (\(ProviderProfile.find(activeProviderID).label))")
         .popover(isPresented: $showPopover, arrowEdge: .bottom) {
             ModelSelectorPopover(
                 task: task,
@@ -80,68 +88,105 @@ struct ModelSelectorPopover: View {
         ws.ai.model(for: task)
     }
 
+    private var activeTaskProviderID: String {
+        ws.ai.providerID(for: task)
+    }
+
+    private var visibleProviders: [ProviderProfile] {
+        ProviderProfile.visibleCatalog(
+            currentProviderID: activeTaskProviderID,
+            privateProvidersEnabled: ws.privateProvidersEnabled
+        )
+    }
+
+    /// Only providers with a valid saved API key (plus Ollama if currently selected for this task or globally).
+    private var configuredProviderIDs: [String] {
+        visibleProviders
+            .filter { profile in
+                if profile.id == APIConfig.ollamaProviderID {
+                    return activeTaskProviderID == APIConfig.ollamaProviderID || ws.ai.providerID == APIConfig.ollamaProviderID
+                }
+                return ws.hasToken(for: profile.id)
+            }
+            .map(\.id)
+    }
+
     var body: some View {
+        let activeProviderIDs = configuredProviderIDs
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("\(task.title) Model")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text(ProviderProfile.find(ws.ai.providerID).label)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption2)
+                Text(ProviderProfile.find(activeTaskProviderID).label)
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
-                TextField("Search or enter custom model ID…", text: $searchOrCustomModel)
-                    .textFieldStyle(.plain)
-                    .font(.caption)
-                    .onSubmit { applySearchOrCustomTyped() }
-                if !searchOrCustomModel.isEmpty {
-                    Button {
-                        searchOrCustomModel = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Clear filter")
-                }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color(nsColor: .textBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
-            )
 
-            ModelListPickerSection(
-                providerID: ws.ai.providerID,
-                selectedModelID: activeModelID,
-                filterText: searchOrCustomModel,
-                listHeight: ModelListPickerSection.defaultVisibleListHeight,
-                onSelectModel: { chosen in
-                    ws.selectModel(chosen, for: task)
-                    onDismiss()
-                },
-                onUseForAll: { chosen in
-                    ws.useModelForAllFunctions(chosen)
-                    onDismiss()
-                },
-                onUseCustomModel: { customID in
-                    ws.selectModel(customID, for: task)
-                    searchOrCustomModel = ""
-                    onDismiss()
+            if activeProviderIDs.isEmpty {
+                Text("No API keys configured yet. Add an API key in Settings (⌘,) to see available models.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 12)
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    TextField("Search models or providers…", text: $searchOrCustomModel)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                        .onSubmit { applySearchOrCustomTyped() }
+                    if !searchOrCustomModel.isEmpty {
+                        Button {
+                            searchOrCustomModel = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear filter")
+                    }
                 }
-            )
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(nsColor: .textBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+                )
+
+                ModelListPickerSection(
+                    providerIDs: activeProviderIDs,
+                    selectedProviderID: activeTaskProviderID,
+                    selectedModelID: activeModelID,
+                    filterText: searchOrCustomModel,
+                    listHeight: 220,
+                    includeUnavailableFavorites: false,
+                    onSelectModel: { chosen, chosenProvider in
+                        ws.selectModel(chosen, providerID: chosenProvider, for: task)
+                        onDismiss()
+                    },
+                    onUseForAll: { chosen, chosenProvider in
+                        ws.useModelForAllFunctions(chosen, providerID: chosenProvider)
+                        onDismiss()
+                    },
+                    onUseCustomModel: { customID, chosenProvider in
+                        ws.selectModel(customID, providerID: chosenProvider, for: task)
+                        searchOrCustomModel = ""
+                        onDismiss()
+                    }
+                )
+            }
 
             if includeMaxTokens {
                 Divider()
@@ -180,73 +225,120 @@ struct ModelSelectorPopover: View {
             }
         }
         .padding(12)
-        .frame(width: 300)
+        .frame(width: 316)
     }
 
     private func applySearchOrCustomTyped() {
         let trimmed = searchOrCustomModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let presets = ModelCatalog.presetModels(for: ws.ai.providerID)
-        if let exact = presets.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            ws.selectModel(exact, for: task)
-        } else {
-            ws.selectModel(trimmed, for: task)
+        let activeIDs = configuredProviderIDs
+        for pid in activeIDs {
+            let presets = ModelCatalog.presetModels(for: pid)
+            if let exact = presets.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                ws.selectModel(exact, providerID: pid, for: task)
+                searchOrCustomModel = ""
+                onDismiss()
+                return
+            }
         }
+        guard let fallbackProvider = activeIDs.contains(activeTaskProviderID) ? activeTaskProviderID : activeIDs.first else {
+            return
+        }
+        ws.selectModel(trimmed, providerID: fallbackProvider, for: task)
         searchOrCustomModel = ""
         onDismiss()
     }
 }
 
-/// Shared 5-row-capped scrollable model list with Favourites → Recent → All Models (§1.4 / R8).
+/// Shared scrollable model list with Favourites → Recent → Provider/All Models (§1.4 / R8).
+/// Supports both single-provider mode (Settings) and unified multi-provider mode (chapter popovers).
 /// Freezes section membership while mounted so starring/unstarring never shifts rows under the pointer until reopened.
 struct ModelListPickerSection: View {
     @EnvironmentObject var ws: WorkspaceStore
-    let providerID: String
+    let providerIDs: [String]
+    let selectedProviderID: String
     let selectedModelID: String
     var filterText: String = ""
     var listHeight: CGFloat = ModelListPickerSection.defaultVisibleListHeight
-    let onSelectModel: (String) -> Void
-    let onUseForAll: (String) -> Void
-    var onUseCustomModel: ((String) -> Void)? = nil
+    var includeUnavailableFavorites: Bool = true
+    let onSelectModel: (_ modelID: String, _ providerID: String) -> Void
+    let onUseForAll: (_ modelID: String, _ providerID: String) -> Void
+    var onUseCustomModel: ((_ modelID: String, _ providerID: String) -> Void)? = nil
 
     /// Explicit height for ~5 visible model rows (`5 * 30 = 150` pt + one compact header) so ScrollView never collapses in popovers or grouped Forms.
     static let rowHeight: CGFloat = 30
     static let defaultVisibleListHeight: CGFloat = 172
 
-    @State private var frozenProviderID: String = ""
-    @State private var frozenFavorites: [String] = []
-    @State private var frozenRecents: [String] = []
-    @State private var frozenAllModels: [String] = []
+    private struct FrozenProviderSection: Identifiable {
+        let providerID: String
+        let models: [String]
+        var id: String { providerID }
+    }
 
-    private var availableSet: Set<String> {
+    @State private var frozenFavorites: [ModelRef] = []
+    @State private var frozenRecents: [ModelRef] = []
+    @State private var frozenProviderSections: [FrozenProviderSection] = []
+
+    private var isMultiProvider: Bool {
+        providerIDs.count > 1
+    }
+
+    private var orderedProviderIDs: [String] {
+        guard isMultiProvider else { return providerIDs }
+        let normSelected = AISettings.normalizeProviderID(selectedProviderID)
+        return providerIDs.sorted { lhs, rhs in
+            let lNorm = AISettings.normalizeProviderID(lhs)
+            let rNorm = AISettings.normalizeProviderID(rhs)
+            if (lNorm == normSelected) != (rNorm == normSelected) {
+                return lNorm == normSelected
+            }
+            let lHasKey = ws.hasToken(for: lNorm)
+            let rHasKey = ws.hasToken(for: rNorm)
+            if lHasKey != rHasKey {
+                return lHasKey
+            }
+            return false
+        }
+    }
+
+    private func availableSet(for pid: String) -> Set<String> {
         _ = ws.remoteCatalogVersion
-        return Set(ModelCatalog.presetModels(for: providerID))
+        return Set(ModelCatalog.presetModels(for: pid))
     }
 
     private var trimmedFilter: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func matchesFilter(_ modelID: String) -> Bool {
-        trimmedFilter.isEmpty || modelID.localizedCaseInsensitiveContains(trimmedFilter)
+    private func matchesFilter(modelID: String, providerID: String) -> Bool {
+        guard !trimmedFilter.isEmpty else { return true }
+        if modelID.localizedCaseInsensitiveContains(trimmedFilter) {
+            return true
+        }
+        return isMultiProvider && ProviderProfile.find(providerID).label.localizedCaseInsensitiveContains(trimmedFilter)
     }
 
     var body: some View {
         let _ = ws.remoteCatalogVersion
         let favStore = ws.modelFavorites
-        let hasAnyFavorites = !frozenFavorites.isEmpty || !favStore.favorites(for: providerID).isEmpty
-        let visibleFavorites = frozenFavorites.filter(matchesFilter)
-        let visibleRecents = frozenRecents.filter(matchesFilter)
-        let visibleAll = frozenAllModels.filter(matchesFilter)
-        let showCustomRow = !trimmedFilter.isEmpty
-            && !availableSet.contains(where: { $0.caseInsensitiveCompare(trimmedFilter) == .orderedSame })
-            && onUseCustomModel != nil
+        let normSelectedProvider = AISettings.normalizeProviderID(selectedProviderID)
+        let hasAnyFavorites = !frozenFavorites.isEmpty || providerIDs.contains { !favStore.favorites(for: $0).isEmpty }
+        let visibleFavorites = frozenFavorites.filter { matchesFilter(modelID: $0.modelID, providerID: $0.providerID) }
+        let visibleRecents = frozenRecents.filter { matchesFilter(modelID: $0.modelID, providerID: $0.providerID) }
+        let visibleSections: [(providerID: String, models: [String])] = frozenProviderSections.compactMap { section in
+            let filtered = section.models.filter { matchesFilter(modelID: $0, providerID: section.providerID) }
+            return filtered.isEmpty ? nil : (section.providerID, filtered)
+        }
+        let hasExactPresetMatch = !trimmedFilter.isEmpty && providerIDs.contains { pid in
+            availableSet(for: pid).contains(where: { $0.caseInsensitiveCompare(trimmedFilter) == .orderedSame })
+        }
+        let showCustomRow = !trimmedFilter.isEmpty && !hasExactPresetMatch && onUseCustomModel != nil
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 if showCustomRow, let onUseCustomModel {
                     Button {
-                        onUseCustomModel(trimmedFilter)
+                        onUseCustomModel(trimmedFilter, normSelectedProvider)
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "plus.circle.fill")
@@ -271,21 +363,22 @@ struct ModelListPickerSection: View {
 
                 if hasAnyFavorites && !visibleFavorites.isEmpty {
                     sectionHeader("Favourites")
-                    ForEach(visibleFavorites, id: \.self) { modelID in
-                        let available = availableSet.contains(modelID)
+                    ForEach(visibleFavorites, id: \.self) { ref in
+                        let available = availableSet(for: ref.providerID).contains(ref.modelID)
                         ModelPickerRow(
-                            providerID: providerID,
-                            modelID: modelID,
-                            isSelected: selectedModelID == modelID,
+                            providerID: ref.providerID,
+                            modelID: ref.modelID,
+                            showProviderBadge: isMultiProvider,
+                            isSelected: normSelectedProvider == ref.providerID && selectedModelID == ref.modelID,
                             isAvailable: available,
                             favoritesStore: favStore,
                             onSelect: {
                                 guard available else { return }
-                                onSelectModel(modelID)
+                                onSelectModel(ref.modelID, ref.providerID)
                             },
                             onUseForAll: {
                                 guard available else { return }
-                                onUseForAll(modelID)
+                                onUseForAll(ref.modelID, ref.providerID)
                             }
                         )
                     }
@@ -294,39 +387,52 @@ struct ModelListPickerSection: View {
                 if !visibleRecents.isEmpty {
                     sectionHeader("Recent")
                         .padding(.top, hasAnyFavorites && !visibleFavorites.isEmpty ? 4 : 0)
-                    ForEach(visibleRecents, id: \.self) { modelID in
+                    ForEach(visibleRecents, id: \.self) { ref in
                         ModelPickerRow(
-                            providerID: providerID,
-                            modelID: modelID,
-                            isSelected: selectedModelID == modelID,
+                            providerID: ref.providerID,
+                            modelID: ref.modelID,
+                            showProviderBadge: isMultiProvider,
+                            isSelected: normSelectedProvider == ref.providerID && selectedModelID == ref.modelID,
                             isAvailable: true,
                             favoritesStore: favStore,
-                            onSelect: { onSelectModel(modelID) },
-                            onUseForAll: { onUseForAll(modelID) }
+                            onSelect: { onSelectModel(ref.modelID, ref.providerID) },
+                            onUseForAll: { onUseForAll(ref.modelID, ref.providerID) }
                         )
                     }
                 }
 
-                if !visibleAll.isEmpty {
-                    sectionHeader(
-                        "All models",
-                        trailingHint: hasAnyFavorites ? nil : "Click ★ to pin"
-                    )
-                    .padding(.top, (hasAnyFavorites && !visibleFavorites.isEmpty) || !visibleRecents.isEmpty ? 4 : 0)
-                    ForEach(visibleAll, id: \.self) { modelID in
+                ForEach(Array(visibleSections.enumerated()), id: \.element.providerID) { idx, section in
+                    let hasKey = ws.hasToken(for: section.providerID)
+                    let headerTitle = isMultiProvider
+                        ? ProviderProfile.find(section.providerID).label
+                        : "All models"
+                    let trailingHint: String? = {
+                        if isMultiProvider && !hasKey {
+                            return "No key"
+                        }
+                        if idx == 0 && !hasAnyFavorites {
+                            return "Click ★ to pin"
+                        }
+                        return nil
+                    }()
+                    sectionHeader(headerTitle, trailingHint: trailingHint)
+                        .padding(.top, (idx > 0 || (hasAnyFavorites && !visibleFavorites.isEmpty) || !visibleRecents.isEmpty) ? 4 : 0)
+
+                    ForEach(section.models, id: \.self) { modelID in
                         ModelPickerRow(
-                            providerID: providerID,
+                            providerID: section.providerID,
                             modelID: modelID,
-                            isSelected: selectedModelID == modelID,
+                            showProviderBadge: false,
+                            isSelected: normSelectedProvider == section.providerID && selectedModelID == modelID,
                             isAvailable: true,
                             favoritesStore: favStore,
-                            onSelect: { onSelectModel(modelID) },
-                            onUseForAll: { onUseForAll(modelID) }
+                            onSelect: { onSelectModel(modelID, section.providerID) },
+                            onUseForAll: { onUseForAll(modelID, section.providerID) }
                         )
                     }
                 }
 
-                if !showCustomRow && visibleFavorites.isEmpty && visibleRecents.isEmpty && visibleAll.isEmpty {
+                if !showCustomRow && visibleFavorites.isEmpty && visibleRecents.isEmpty && visibleSections.isEmpty {
                     Text("No matching models")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -349,7 +455,7 @@ struct ModelListPickerSection: View {
         .onAppear {
             captureFrozenSnapshot()
         }
-        .onChange(of: providerID) { _, _ in
+        .onChange(of: providerIDs) { _, _ in
             captureFrozenSnapshot()
         }
         .onChange(of: ws.remoteCatalogVersion) { _, _ in
@@ -374,26 +480,43 @@ struct ModelListPickerSection: View {
     }
 
     private func captureFrozenSnapshot() {
-        let favs = ws.modelFavorites.favoriteModelIDs(for: providerID)
-        let all = ModelCatalog.presetModels(for: providerID)
-        let allSet = Set(all)
-        let recents = ws.modelFavorites.recentModelIDs(for: providerID)
-            .filter { allSet.contains($0) || $0 == selectedModelID }
+        let ordered = orderedProviderIDs
+        var favs: [ModelRef] = []
+        var recents: [ModelRef] = []
+        var sections: [FrozenProviderSection] = []
 
-        frozenProviderID = providerID
+        for pid in ordered {
+            let normPID = AISettings.normalizeProviderID(pid)
+            let all = ModelCatalog.presetModels(for: normPID)
+            let allSet = Set(all)
+            let pFavs = ws.modelFavorites.favoriteModelIDs(for: normPID)
+                .filter { includeUnavailableFavorites || allSet.contains($0) }
+                .map { ModelRef(providerID: normPID, modelID: $0) }
+            favs.append(contentsOf: pFavs)
+
+            let pRecents = ws.modelFavorites.recentModelIDs(for: normPID)
+                .filter { allSet.contains($0) || (normPID == AISettings.normalizeProviderID(selectedProviderID) && $0 == selectedModelID) }
+                .map { ModelRef(providerID: normPID, modelID: $0) }
+            recents.append(contentsOf: pRecents)
+            sections.append(FrozenProviderSection(providerID: normPID, models: all))
+        }
+
         frozenFavorites = favs
         frozenRecents = recents
-        frozenAllModels = all
+        frozenProviderSections = sections
     }
 
     private func refreshCatalogPreservingFavoriteRows() {
-        frozenAllModels = ModelCatalog.presetModels(for: providerID)
+        frozenProviderSections = frozenProviderSections.map { section in
+            FrozenProviderSection(providerID: section.providerID, models: ModelCatalog.presetModels(for: section.providerID))
+        }
     }
 }
 
 private struct ModelPickerRow: View {
     let providerID: String
     let modelID: String
+    var showProviderBadge: Bool = false
     let isSelected: Bool
     let isAvailable: Bool
     @ObservedObject var favoritesStore: ModelFavorites
@@ -434,6 +557,15 @@ private struct ModelPickerRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .foregroundStyle(isAvailable ? .primary : .secondary)
+
+                    if showProviderBadge {
+                        Text(ProviderProfile.find(providerID).label)
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                    }
 
                     Spacer(minLength: 4)
 

@@ -49,7 +49,7 @@ Replacing `NavigationSplitView` with a custom, deterministic `HSplitView` / coll
 
 When `ws.project == nil` (first launch or no folder chosen):
 - Present a focused, welcoming **Start Screen** inside the center canvas (instead of immediately blocking with an unexplained `NSOpenPanel`):
-  1. **Title & One-Line Pitch**: *"slywriter — Your manuscript on disk, AI as your cowriter."*
+  1. **Title & One-Line Pitch**: *"Cowriting with AI."*
   2. **Primary Actions**:
      - **Open Novel Folder…** (`NSOpenPanel`)
      - **Create New Novel…** (pick parent folder + enter novel title → scaffolds `chapters/chapter 1.md` and standard dirs)

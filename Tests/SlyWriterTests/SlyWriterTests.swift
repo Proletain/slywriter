@@ -1618,8 +1618,11 @@ final class SlyWriterTests: XCTestCase {
         try ProjectBootstrap.createSampleNovel(at: dir)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let ws = WorkspaceStore()
+        let secretsURL = dir.appendingPathComponent("secrets.json")
+        let store = SecretsStore(fileURL: secretsURL) { _ in [:] }
+        let ws = WorkspaceStore(secretsStore: store, privateProvidersEnabled: false)
         await ws.open(dir)
+        ws.updateAPIToken("sk-test-deepseek", for: "deepseek")
         let suiteName = "SlyWriterTests.\(UUID().uuidString)"
         let isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
@@ -1762,5 +1765,45 @@ final class SlyWriterTests: XCTestCase {
         XCTAssertTrue(grandfathered.contains(where: { $0.id == APIConfig.dzmmProviderID }))
         let afterSwitch = ProviderProfile.visibleCatalog(currentProviderID: "deepseek", privateProvidersEnabled: false)
         XCTAssertFalse(afterSwitch.contains(where: { $0.id == APIConfig.dzmmProviderID }))
+    }
+
+    @MainActor
+    func testCrossProviderTaskSelectionAndRouting() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cross-provider-\(UUID().uuidString)")
+        try ProjectBootstrap.createSampleNovel(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let secretsURL = dir.appendingPathComponent("secrets.json")
+        let store = SecretsStore(fileURL: secretsURL) { _ in [:] }
+        store.setToken("sk-dzmm-token", for: APIConfig.dzmmProviderID)
+        store.setToken("sk-deepseek-token", for: "deepseek")
+
+        let ws = WorkspaceStore(secretsStore: store, privateProvidersEnabled: true)
+        ws.ai = AISettings(providerID: APIConfig.dzmmProviderID, model: "x-apex-surge-0505-16k")
+        await ws.open(dir)
+
+        // Switch only Chat to DeepSeek without changing global DZMM provider
+        ws.selectModel("deepseek-chat", providerID: "deepseek", for: .chat)
+        XCTAssertEqual(ws.ai.providerID, APIConfig.dzmmProviderID)
+        XCTAssertEqual(ws.ai.providerID(for: .chat), "deepseek")
+        XCTAssertEqual(ws.ai.model(for: .chat), "deepseek-chat")
+        XCTAssertEqual(ws.ai.providerID(for: .continueProse), APIConfig.dzmmProviderID)
+        XCTAssertTrue(ws.ai.hasTaskOverride(for: .chat))
+
+        let resolvedChat = ws.ai.withResolvedModel(for: .chat)
+        XCTAssertEqual(resolvedChat.providerID, "deepseek")
+        XCTAssertEqual(resolvedChat.model, "deepseek-chat")
+        XCTAssertEqual(ws.token(for: resolvedChat.providerID), "sk-deepseek-token")
+
+        let resolvedContinue = ws.ai.withResolvedModel(for: .continueProse)
+        XCTAssertEqual(resolvedContinue.providerID, APIConfig.dzmmProviderID)
+        XCTAssertEqual(ws.token(for: resolvedContinue.providerID), "sk-dzmm-token")
+
+        // Use for all functions switches global provider + model and clears per-task overrides
+        ws.useModelForAllFunctions("deepseek-reasoner", providerID: "deepseek")
+        XCTAssertEqual(ws.ai.providerID, "deepseek")
+        XCTAssertEqual(ws.ai.model, "deepseek-reasoner")
+        XCTAssertFalse(ws.ai.hasTaskOverride(for: .chat))
+        XCTAssertEqual(ws.ai.providerID(for: .continueProse), "deepseek")
     }
 }

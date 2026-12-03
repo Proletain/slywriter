@@ -242,19 +242,20 @@ struct SettingsPane: View {
                     }
 
                     ModelListPickerSection(
-                        providerID: ws.ai.providerID,
+                        providerIDs: [ws.ai.providerID],
+                        selectedProviderID: ws.ai.providerID,
                         selectedModelID: ws.ai.model,
                         filterText: modelFilterText,
                         listHeight: 180,
-                        onSelectModel: { chosen in
+                        onSelectModel: { chosen, _ in
                             ws.ai.model = chosen
                             ws.ai.save()
                             ws.modelFavorites.recordRecent(providerID: ws.ai.providerID, modelID: chosen)
                         },
-                        onUseForAll: { chosen in
+                        onUseForAll: { chosen, _ in
                             ws.useModelForAllFunctions(chosen)
                         },
-                        onUseCustomModel: { customID in
+                        onUseCustomModel: { customID, _ in
                             ws.ai.model = customID
                             ws.ai.save()
                             modelFilterText = ""

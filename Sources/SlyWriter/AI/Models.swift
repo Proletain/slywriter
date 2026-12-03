@@ -267,6 +267,8 @@ struct AISettings: Codable, Equatable {
     var dzmmMode: DZMMAPIMode = .v1OpenAI
     /// Per-function model overrides keyed by `AITask.rawValue` (`"continue"`, `"suggest"`, `"chat"`, `"memory"`).
     var taskModels: [String: String] = [:]
+    /// Per-function provider overrides keyed by `AITask.rawValue`.
+    var taskProviders: [String: String] = [:]
 
     init(
         providerID: String = APIConfig.defaultProviderID,
@@ -274,7 +276,8 @@ struct AISettings: Codable, Equatable {
         customBaseURL: String? = nil,
         maxTokens: Int = Self.defaultMaxTokens,
         dzmmMode: DZMMAPIMode = .v1OpenAI,
-        taskModels: [String: String] = [:]
+        taskModels: [String: String] = [:],
+        taskProviders: [String: String] = [:]
     ) {
         self.providerID = Self.normalizeProviderID(providerID)
         self.model = model
@@ -282,6 +285,7 @@ struct AISettings: Codable, Equatable {
         self.maxTokens = max(0, maxTokens)
         self.dzmmMode = dzmmMode
         self.taskModels = taskModels
+        self.taskProviders = taskProviders.mapValues { Self.normalizeProviderID($0) }
     }
 
     init(from decoder: Decoder) throws {
@@ -293,10 +297,21 @@ struct AISettings: Codable, Equatable {
         maxTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .maxTokens) ?? Self.defaultMaxTokens)
         dzmmMode = try c.decodeIfPresent(DZMMAPIMode.self, forKey: .dzmmMode) ?? .v1OpenAI
         taskModels = try c.decodeIfPresent([String: String].self, forKey: .taskModels) ?? [:]
+        let rawTaskProviders = try c.decodeIfPresent([String: String].self, forKey: .taskProviders) ?? [:]
+        taskProviders = rawTaskProviders.mapValues { Self.normalizeProviderID($0) }
     }
 
     static func normalizeProviderID(_ raw: String) -> String {
         raw == APIConfig.legacySillyTravenProviderID ? APIConfig.dzmmProviderID : raw
+    }
+
+    /// Resolves the provider assigned to `task`, falling back to the global `providerID`.
+    func providerID(for task: AITask) -> String {
+        if let assigned = taskProviders[task.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !assigned.isEmpty {
+            return Self.normalizeProviderID(assigned)
+        }
+        return providerID
     }
 
     /// Resolves the model assigned to `task`, falling back to the global `model` (§1.3).
@@ -309,32 +324,53 @@ struct AISettings: Codable, Equatable {
     }
 
     func hasTaskOverride(for task: AITask) -> Bool {
-        model(for: task) != model
+        model(for: task) != model || providerID(for: task) != providerID
     }
 
-    mutating func setModel(_ modelID: String, for task: AITask) {
+    mutating func setModel(_ modelID: String, providerID newProviderID: String? = nil, for task: AITask) {
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetProvider = Self.normalizeProviderID(newProviderID ?? providerID)
+
+        if targetProvider == providerID {
+            taskProviders.removeValue(forKey: task.rawValue)
+        } else {
+            taskProviders[task.rawValue] = targetProvider
+        }
+
         guard !trimmed.isEmpty else {
             taskModels.removeValue(forKey: task.rawValue)
             return
         }
-        if trimmed == model {
+        if trimmed == model && targetProvider == providerID {
             taskModels.removeValue(forKey: task.rawValue)
         } else {
             taskModels[task.rawValue] = trimmed
         }
     }
 
-    /// Applies `modelID` as the global default and across every function (`continue`, `suggest`, `chat`, `memory`).
-    mutating func useModelForAllFunctions(_ modelID: String) {
+    /// Applies `modelID` (and optional `providerID`) as the global default and across every function (`continue`, `suggest`, `chat`, `memory`).
+    mutating func useModelForAllFunctions(_ modelID: String, providerID newProviderID: String? = nil) {
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if let newProviderID {
+            let norm = Self.normalizeProviderID(newProviderID)
+            if norm != providerID {
+                customBaseURL = nil
+            }
+            providerID = norm
+        }
         model = trimmed
         taskModels.removeAll()
+        taskProviders.removeAll()
     }
 
     func withResolvedModel(for task: AITask) -> AISettings {
         var copy = self
+        let resolvedProvider = providerID(for: task)
+        if resolvedProvider != providerID {
+            copy.customBaseURL = nil
+        }
+        copy.providerID = resolvedProvider
         copy.model = model(for: task)
         return copy
     }

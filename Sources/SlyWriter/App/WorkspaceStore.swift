@@ -357,20 +357,22 @@ final class WorkspaceStore: ObservableObject {
         return ok
     }
 
-    func selectModel(_ modelID: String, for task: AITask) {
+    func selectModel(_ modelID: String, providerID: String? = nil, for task: AITask) {
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        ai.setModel(trimmed, for: task)
+        let targetProvider = AISettings.normalizeProviderID(providerID ?? ai.providerID)
+        ai.setModel(trimmed, providerID: targetProvider, for: task)
         ai.save()
-        modelFavorites.recordRecent(providerID: ai.providerID, modelID: trimmed)
+        modelFavorites.recordRecent(providerID: targetProvider, modelID: trimmed)
     }
 
-    func useModelForAllFunctions(_ modelID: String) {
+    func useModelForAllFunctions(_ modelID: String, providerID: String? = nil) {
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        ai.useModelForAllFunctions(trimmed)
+        let targetProvider = AISettings.normalizeProviderID(providerID ?? ai.providerID)
+        ai.useModelForAllFunctions(trimmed, providerID: targetProvider)
         ai.save()
-        modelFavorites.recordRecent(providerID: ai.providerID, modelID: trimmed)
+        modelFavorites.recordRecent(providerID: targetProvider, modelID: trimmed)
     }
 
     func setMaxTokens(_ value: Int) {
@@ -1427,8 +1429,9 @@ final class WorkspaceStore: ObservableObject {
 
     func proposeMemoryUpdate() async {
         guard let root else { return }
-        guard hasAPIKey else {
-            memoryError = "Add an API key in Settings (⌘,) first."
+        let memoryProvider = ai.providerID(for: .memory)
+        guard hasToken(for: memoryProvider) else {
+            memoryError = "Add an API key for \(ProviderProfile.find(memoryProvider).label) in Settings (⌘,) first."
             return
         }
         guard !chapterBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1441,7 +1444,7 @@ final class WorkspaceStore: ObservableObject {
 
         let excerpt = String(chapterBody.prefix(12_000))
         let requestSettings = ai.withResolvedModel(for: .memory)
-        let token = apiToken
+        let token = token(for: requestSettings.providerID)
         do {
             let raw = try await client.complete(
                 messages: PromptAssembler.memoryRegen(root: root, currentChart: memoryBody, excerpt: excerpt),
@@ -1550,8 +1553,9 @@ final class WorkspaceStore: ObservableObject {
         guard let root else { return }
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard hasAPIKey else {
-            let msg = "No API key configured for \(ProviderProfile.find(ai.providerID).label). Open Settings (⌘,)."
+        let chatProvider = ai.providerID(for: .chat)
+        guard hasToken(for: chatProvider) else {
+            let msg = "No API key configured for \(ProviderProfile.find(chatProvider).label). Open Settings (⌘,)."
             lastFailedChatInput = trimmed
             aiError = msg
             chatError = msg
@@ -1616,8 +1620,9 @@ final class WorkspaceStore: ObservableObject {
             aiError = nil
             return
         }
-        guard hasAPIKey else {
-            let msg = "No API key configured for \(ProviderProfile.find(ai.providerID).label). Open Settings (⌘,)."
+        let chatProvider = ai.providerID(for: .chat)
+        guard hasToken(for: chatProvider) else {
+            let msg = "No API key configured for \(ProviderProfile.find(chatProvider).label). Open Settings (⌘,)."
             aiError = msg
             chatError = msg
             return
@@ -1643,7 +1648,7 @@ final class WorkspaceStore: ObservableObject {
         busy = true
         isChatBusy = true
         let settings = ai.withResolvedModel(for: .chat)
-        let token = apiToken
+        let token = token(for: settings.providerID)
         let sessionID = session.id
 
         activeAITask = Task { [weak self] in
@@ -1798,8 +1803,10 @@ final class WorkspaceStore: ObservableObject {
 
     private func runAI(action: CoworkerAction, session: DraftSession, allowOverWindow: Bool = false) {
         guard let root else { return }
-        guard hasAPIKey else {
-            aiError = "No API key configured for \(ProviderProfile.find(ai.providerID).label). Open Settings (⌘,)."
+        let task = AITask(coworkerAction: action)
+        let taskProvider = ai.providerID(for: task)
+        guard hasToken(for: taskProvider) else {
+            aiError = "No API key configured for \(ProviderProfile.find(taskProvider).label). Open Settings (⌘,)."
             return
         }
 
@@ -1824,7 +1831,6 @@ final class WorkspaceStore: ObservableObject {
             priorDraftProse: session.current?.prose
         )
         let bundle = PromptAssembler.bundle(input)
-        let task = AITask(coworkerAction: action)
         let estimate = evaluateWindow(estimatedPromptTokens: bundle.estimatedTokens, for: task)
         if !allowOverWindow && estimate.isOverWindow {
             pendingOverWindow = PendingOverWindowRequest(action: .draft(action), estimate: estimate)
@@ -1835,7 +1841,7 @@ final class WorkspaceStore: ObservableObject {
         aiError = nil
         busy = true
         let settings = ai.withResolvedModel(for: task)
-        let token = apiToken
+        let token = token(for: settings.providerID)
         let convID = "draft_\((activeTargetName ?? "doc").replacingOccurrences(of: " ", with: "_"))"
 
         activeAITask = Task { [weak self] in

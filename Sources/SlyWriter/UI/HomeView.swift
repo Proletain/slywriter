@@ -48,7 +48,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("slywriter")
                 .font(.largeTitle.bold())
-            Text("Your manuscript lives on disk; AI is your cowriter.")
+            Text("Cowriting with AI")
                 .font(.title3)
                 .foregroundStyle(.secondary)
         }
@@ -167,8 +167,8 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("How it works").font(.headline)
             step("1", "Write in plain files", "Each novel is a folder in SlywriterNovels/; chapters live in chapters/ and autosave as you type.")
-            step("2", "Continue, Suggest, or Chat", "Write forward from your cursor, revise a highlighted passage, or discuss plot and lore in Chat.")
-            step("3", "You decide where text goes", "AI output never alters your manuscript until you click Insert, Replace, → Notes, or → Inspiration.")
+            step("2", "Use Continue, Suggest, or Chat", "When your thoughts stall, let AI continue the next paragraph, suggest improvements to the selected text, or discuss plot and lore in Chat.")
+            step("3", "You decide where text goes", "AI output never alters your manuscript until you decide.")
         }
     }
 
