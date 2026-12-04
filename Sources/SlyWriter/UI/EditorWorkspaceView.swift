@@ -4,6 +4,10 @@ import SwiftUI
 struct EditorWorkspaceView: View {
     @EnvironmentObject var ws: WorkspaceStore
     @AppStorage("slywriter.editor.fontSize") private var editorFontSize: Double = 15
+    @State private var isEditingChapterName = false
+    @State private var chapterNameDraft = ""
+    @State private var chapterRenameError: String?
+    @FocusState private var chapterNameFocused: Bool
 
     var body: some View {
         Group {
@@ -22,13 +26,62 @@ struct EditorWorkspaceView: View {
     }
 
     private func chapterEditor(chapter: Chapter) -> some View {
-        VStack(spacing: 0) {
+        let display = ChapterDisplay(chapter: chapter)
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Label(chapter.title, systemImage: "book.pages")
-                    .font(.headline)
-                    .lineLimit(1)
+                if isEditingChapterName {
+                    HStack(spacing: 6) {
+                        Image(systemName: "book.pages")
+                            .foregroundStyle(.secondary)
+                        if let prefix = display.prefix {
+                            Text("\(prefix) ·")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                        }
+                        TextField(L10n.string("editor.chapterNamePlaceholder"), text: $chapterNameDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.headline)
+                            .frame(minWidth: 120, maxWidth: 240)
+                            .focused($chapterNameFocused)
+                            .onSubmit { commitChapterRename(chapter) }
+                            .onExitCommand { cancelChapterRename() }
 
-                Text("Chapter")
+                        Button {
+                            commitChapterRename(chapter)
+                        } label: {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            cancelChapterRename()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Button {
+                        beginChapterRename(chapter)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Label(display.singleLine, systemImage: "book.pages")
+                                .font(.headline)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Image(systemName: "pencil")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.string("editor.clickToRenameChapter"))
+                }
+
+                Text(L10n.string("editor.chapterBadge"))
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -38,7 +91,7 @@ struct EditorWorkspaceView: View {
                 Spacer()
 
                 let lc = ws.cursorLineColumn
-                Text("Ln \(lc.line), Col \(lc.column)")
+                Text(L10n.format("editor.lineCol", lc.line, lc.column))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
 
@@ -76,6 +129,33 @@ struct EditorWorkspaceView: View {
                 ws.updateEditorState(cursorOffset: cursor, selectionRange: range)
             }
             .id(chapter.url)
+            .onChange(of: chapter.url) { _, _ in
+                isEditingChapterName = false
+                chapterRenameError = nil
+            }
+        }
+    }
+
+    private func beginChapterRename(_ chapter: Chapter) {
+        chapterNameDraft = ChapterDisplay(chapter: chapter).name
+        chapterRenameError = nil
+        isEditingChapterName = true
+        chapterNameFocused = true
+    }
+
+    private func cancelChapterRename() {
+        isEditingChapterName = false
+        chapterRenameError = nil
+    }
+
+    private func commitChapterRename(_ chapter: Chapter) {
+        do {
+            try ws.renameChapter(chapter, newTitle: chapterNameDraft)
+            isEditingChapterName = false
+            chapterRenameError = nil
+        } catch {
+            chapterRenameError = error.localizedDescription
+            ws.presentError(L10n.string("error.createChapter.title"), error.localizedDescription)
         }
     }
 
@@ -96,7 +176,7 @@ struct EditorWorkspaceView: View {
                 Spacer()
 
                 let lc = ws.auxiliaryCursorLineColumn
-                Text("Ln \(lc.line), Col \(lc.column)")
+                Text(L10n.format("editor.lineCol", lc.line, lc.column))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
 
@@ -113,7 +193,7 @@ struct EditorWorkspaceView: View {
                     Button {
                         ws.returnToActiveChapter()
                     } label: {
-                        Label("Back to Chapter", systemImage: "arrow.uturn.backward")
+                        Label(L10n.string("editor.backToChapter"), systemImage: "arrow.uturn.backward")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
@@ -126,25 +206,12 @@ struct EditorWorkspaceView: View {
             .padding(.vertical, 9)
             .background(Color(nsColor: .windowBackgroundColor).opacity(0.7))
 
-            HStack(spacing: 8) {
-                Image(systemName: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("\(item.relativePath) — \(item.area.roleDescription)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if item.area == .memory {
-                    Button("Open Table / Diff Editor…") {
-                        ws.showMemorySheet = true
-                    }
-                    .font(.caption)
-                    .buttonStyle(.link)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-            .background(Color.orange.opacity(0.07))
+            InfoBanner(
+                hintID: "auxiliary.\(item.area.rawValue)",
+                message: "\(item.relativePath) — \(item.area.roleDescription)",
+                actionTitle: item.area == .memory ? L10n.string("editor.openMemoryTable") : nil,
+                onAction: item.area == .memory ? { ws.showMemorySheet = true } : nil
+            )
 
             Divider()
 
@@ -174,11 +241,11 @@ struct EditorWorkspaceView: View {
                 Image(systemName: "text.cursor")
                     .font(.caption)
                     .foregroundStyle(Color.accentColor)
-                Text("\(charCount) chars selected — ready for Suggest")
+                Text(L10n.format("editor.selectionReady", charCount))
                     .font(.caption)
                 Spacer()
                 if ws.coworkerTab != .suggestOnSelection {
-                    Button("Open Suggest") {
+                    Button(L10n.string("editor.openSuggest")) {
                         ws.coworkerTab = .suggestOnSelection
                     }
                     .font(.caption)
@@ -199,19 +266,19 @@ struct EditorWorkspaceView: View {
             case .idle:
                 EmptyView()
             case .unsaved:
-                Text("Editing…")
+                Text(L10n.string("editor.status.editing"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             case .saving:
-                Text("Saving…")
+                Text(L10n.string("editor.status.saving"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             case .saved:
-                Label("Saved", systemImage: "checkmark.circle.fill")
+                Label(L10n.string("editor.status.saved"), systemImage: "checkmark.circle.fill")
                     .font(.caption2)
                     .foregroundStyle(.green)
             case .failed:
-                Label("Save Error", systemImage: "exclamationmark.triangle.fill")
+                Label(L10n.string("editor.status.saveError"), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption2)
                     .foregroundStyle(.red)
             }
@@ -222,10 +289,10 @@ struct EditorWorkspaceView: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
-            Text("Could not save file: \(message)")
+            Text(L10n.format("editor.saveErrorBanner", message))
                 .font(.caption)
             Spacer()
-            Button("Retry Save") {
+            Button(L10n.string("editor.retrySave")) {
                 _ = ws.saveActiveDocumentNow()
             }
             .buttonStyle(.borderedProminent)
@@ -241,12 +308,12 @@ struct EditorWorkspaceView: View {
             Image(systemName: "doc.text.magnifyingglass")
                 .font(.system(size: 34))
                 .foregroundStyle(.secondary)
-            Text("No File Selected")
+            Text(L10n.string("editor.noFileSelected.title"))
                 .font(.title3.bold())
-            Text("Create your first chapter or choose any story file in the Navigator.")
+            Text(L10n.string("editor.noFileSelected.detail"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Button("Create Chapter 1") {
+            Button(L10n.string("sidebar.createChapter1")) {
                 ws.newChapter()
             }
             .buttonStyle(.borderedProminent)

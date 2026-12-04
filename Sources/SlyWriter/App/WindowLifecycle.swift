@@ -117,7 +117,7 @@ final class MainWindowCoordinator {
             if case .failed(let msg) = ws.saveStatus {
                 errMsg = msg
             } else {
-                errMsg = "Could not save your changes before closing."
+                errMsg = L10n.string("error.saveBeforeClose")
             }
             ws.pendingSwitch = PendingSwitchRequest(target: .closeWindow, errorMessage: errMsg)
             return false

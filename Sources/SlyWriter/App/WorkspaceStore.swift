@@ -171,6 +171,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var modelFavorites = ModelFavorites()
     @Published private(set) var apiTokens: [String: String] = [:]
     @Published private(set) var secretsStorageError: String?
+    @Published var dismissedHints: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "slywriter.dismissedHints") ?? [])
     let secretsStore: TokenStoring
     let privateProvidersEnabled: Bool
     @Published var steering = Steering()
@@ -211,6 +212,7 @@ final class WorkspaceStore: ObservableObject {
 
     private var bag = Set<AnyCancellable>()
     var client = CompletionClient()
+    var recycleOverride: ((URL) async throws -> Void)?
     private var activeAITask: Task<Void, Never>?
     private var feedbackTask: Task<Void, Never>?
     private var lastFailedChatInput: String?
@@ -543,24 +545,73 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    func isHintDismissed(_ id: String) -> Bool {
+        dismissedHints.contains(id)
+    }
+
+    func dismissHint(_ id: String, defaults: UserDefaults = .standard) {
+        dismissedHints.insert(id)
+        defaults.set(Array(dismissedHints).sorted(), forKey: "slywriter.dismissedHints")
+    }
+
+    func restoreDismissedHints(defaults: UserDefaults = .standard) {
+        dismissedHints.removeAll()
+        defaults.removeObject(forKey: "slywriter.dismissedHints")
+    }
+
     /// Creates a new novel `<libraryRoot>/<sanitized title>/` and opens it (§2.2).
-    func createNewNovel(title: String, seedSample: Bool) async {
+    func createNewNovel(
+        title: String,
+        seedSample: Bool,
+        contentLanguage: ContentLanguage = AppLanguage.defaultContentLanguage()
+    ) async {
         if project != nil, !flushAllPendingSaves() { return }
         do {
             let safeName = try NovelLibrary.sanitizeNovelName(title, fallback: seedSample ? "Sample Novel" : "My Novel")
             try NovelLibrary.ensureRootExists(libraryRoot)
             let url = NovelLibrary.uniqueFolder(named: safeName, in: libraryRoot)
-            let created = try NovelProject.create(at: url, seedSample: seedSample)
+            let created = try NovelProject.create(at: url, seedSample: seedSample, contentLanguage: contentLanguage)
             applyOpenedProject(created, autoOpenFirstChapter: true)
             refreshLibrary()
-            showFeedback("Created \"\(created.title)\"")
+            showFeedback(L10n.format("home.created.feedback", created.title))
         } catch {
-            presentError("Could Not Create Novel", error.localizedDescription)
+            presentError(L10n.string("error.createNovel.title"), error.localizedDescription)
         }
     }
 
-    func createSampleProject() async {
-        await createNewNovel(title: "Sample Novel", seedSample: true)
+    func createSampleProject(contentLanguage: ContentLanguage = AppLanguage.defaultContentLanguage()) async {
+        await createNewNovel(title: L10n.string("home.sampleNovelDefaultTitle"), seedSample: true, contentLanguage: contentLanguage)
+    }
+
+    /// Moves a novel folder from the Home screen to the system Trash (§9.4).
+    func trashNovel(_ summary: NovelSummary) async {
+        let targetURL = summary.url.standardizedFileURL
+        if project?.root.standardizedFileURL == targetURL {
+            cancelAI()
+            guard flushAllPendingSaves() else {
+                let detail: String
+                if case .failed(let msg) = saveStatus { detail = msg }
+                else { detail = L10n.string("error.saveBeforeTrash") }
+                presentError(L10n.string("home.trash.errorTitle"), detail)
+                return
+            }
+            resetWorkspaceState()
+            project = nil
+            chapters = []
+            chapterListError = nil
+            chapterMetrics = [:]
+            areaFiles = [:]
+            chatSessions = []
+            activeChatSession = nil
+        }
+        do {
+            try await recycleToTrash(targetURL)
+            NovelLibrary.removeRecent(targetURL)
+            refreshLibrary()
+            showFeedback(L10n.format("home.trash.feedback", summary.title))
+        } catch {
+            presentError(L10n.string("home.trash.errorTitle"), error.localizedDescription)
+        }
     }
 
     func refreshLibrary() {
@@ -1072,22 +1123,25 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func newChapter() {
-        guard let root else { return }
+        guard let root, let project else { return }
         if !flushAllPendingSaves() { return }
-        let url = ChapterIndex.nextChapterURL(root: root, chapters: chapters)
-        let title = url.deletingPathExtension().lastPathComponent.capitalized
+        let lang = project.contentLanguage
+        let nextIndex = (chapters.compactMap(\.index).max() ?? 0) + 1
+        let url = ChapterIndex.nextChapterURL(root: root, chapters: chapters, contentLanguage: lang)
+        let parsedNum = ChapterIndex.parseName(url.deletingPathExtension().lastPathComponent).number ?? nextIndex
+        let heading = ChapterNaming.heading(number: parsedNum, language: lang)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try "# \(title)\n\n".write(to: url, atomically: true, encoding: .utf8)
+            try "\(heading)\n\n".write(to: url, atomically: true, encoding: .utf8)
             reloadAllIndices()
             if let ch = chapters.first(where: { $0.url == url }) {
                 _ = loadChapter(ch)
             }
-            showFeedback("Created \(url.lastPathComponent)")
+            showFeedback(L10n.format("editor.createdChapter.feedback", url.lastPathComponent))
         } catch {
-            let msg = "Failed to create chapter: \(error.localizedDescription)"
+            let msg = L10n.format("error.createChapter.detail", error.localizedDescription)
             saveStatus = .failed(msg)
-            presentError("Create Chapter Failed", error.localizedDescription)
+            presentError(L10n.string("error.createChapter.title"), error.localizedDescription)
         }
     }
 
@@ -1128,29 +1182,32 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func newChapterAfter(_ chapter: Chapter) {
-        guard let root else { return }
+        guard let root, let project else { return }
         if !flushAllPendingSaves() { return }
+        let lang = project.contentLanguage
         let targetURL: URL
         if let idx = chapter.index {
-            let candidate = root.appendingPathComponent("chapters/chapter \(idx + 1).md")
+            let candidate = root.appendingPathComponent("chapters/\(ChapterNaming.filename(number: idx + 1, language: lang))")
             targetURL = FileManager.default.fileExists(atPath: candidate.path)
-                ? ChapterIndex.nextChapterURL(root: root, chapters: chapters)
+                ? ChapterIndex.nextChapterURL(root: root, chapters: chapters, contentLanguage: lang)
                 : candidate
         } else {
-            targetURL = ChapterIndex.nextChapterURL(root: root, chapters: chapters)
+            targetURL = ChapterIndex.nextChapterURL(root: root, chapters: chapters, contentLanguage: lang)
         }
-        let title = targetURL.deletingPathExtension().lastPathComponent.capitalized
+        let parsedNum = ChapterIndex.parseName(targetURL.deletingPathExtension().lastPathComponent).number ?? ((chapters.compactMap(\.index).max() ?? 0) + 1)
+        let heading = ChapterNaming.heading(number: parsedNum, language: lang)
         do {
             try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try "# \(title)\n\n".write(to: targetURL, atomically: true, encoding: .utf8)
+            try "\(heading)\n\n".write(to: targetURL, atomically: true, encoding: .utf8)
             reloadAllIndices()
             if let ch = chapters.first(where: { $0.url == targetURL }) {
                 _ = loadChapter(ch)
             }
-            showFeedback("Created \(targetURL.lastPathComponent)")
+            showFeedback(L10n.format("editor.createdChapter.feedback", targetURL.lastPathComponent))
         } catch {
-            saveStatus = .failed("Failed to create chapter: \(error.localizedDescription)")
-            presentError("Create Chapter Failed", error.localizedDescription)
+            let msg = L10n.format("error.createChapter.detail", error.localizedDescription)
+            saveStatus = .failed(msg)
+            presentError(L10n.string("error.createChapter.title"), error.localizedDescription)
         }
     }
 
@@ -1355,6 +1412,10 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func recycleToTrash(_ url: URL) async throws {
+        if let recycleOverride {
+            try await recycleOverride(url)
+            return
+        }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             NSWorkspace.shared.recycle([url]) { _, error in
                 if let error {

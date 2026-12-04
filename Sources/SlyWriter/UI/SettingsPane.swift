@@ -3,6 +3,9 @@ import SwiftUI
 
 struct SettingsPane: View {
     @EnvironmentObject var ws: WorkspaceStore
+    @AppStorage(AppLanguage.storageKey) private var selectedLanguageRaw = AppLanguage.system.rawValue
+    @AppStorage(AppLanguage.askContentLanguageKey) private var askContentLanguage = true
+    @AppStorage(AppLanguage.defaultContentLanguageKey) private var defaultContentLanguageRaw = L10n.launchResolvedLanguage.contentLanguage.rawValue
     @State private var tokenDraft = ""
     @State private var isTokenDirty = false
     @State private var status = ""
@@ -10,6 +13,14 @@ struct SettingsPane: View {
     @State private var refreshingModels = false
     @State private var modelFilterText = ""
     @State private var showAdvancedConnection = false
+
+    private var selectedLanguage: AppLanguage {
+        AppLanguage(rawValue: selectedLanguageRaw) ?? .system
+    }
+
+    private var needsRestartForLanguage: Bool {
+        AppLanguage.resolve(override: selectedLanguage) != L10n.launchResolvedLanguage
+    }
 
     private var profile: ProviderProfile { ProviderProfile.find(ws.ai.providerID) }
 
@@ -28,29 +39,75 @@ struct SettingsPane: View {
 
         Form {
             Section {
-                LabeledContent("Library Folder") {
+                Picker(L10n.string("settings.general.language"), selection: $selectedLanguageRaw) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.label).tag(lang.rawValue)
+                    }
+                }
+                .onChange(of: selectedLanguageRaw) { _, newValue in
+                    let parsed = AppLanguage(rawValue: newValue) ?? .system
+                    AppLanguage.syncAppleLanguagesForNextLaunch(selection: parsed)
+                }
+
+                HStack(spacing: 8) {
+                    Text(L10n.string("settings.general.relaunchNote"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if needsRestartForLanguage {
+                        Button(L10n.string("settings.general.restartNow")) {
+                            L10n.relaunchApp()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+
+                Toggle(L10n.string("settings.general.askContentLanguage"), isOn: $askContentLanguage)
+
+                if !askContentLanguage {
+                    Picker(L10n.string("settings.general.defaultContentLanguage"), selection: $defaultContentLanguageRaw) {
+                        ForEach(ContentLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang.rawValue)
+                        }
+                    }
+                }
+
+                LabeledContent(L10n.string("settings.general.hints")) {
+                    Button(L10n.string("settings.general.restoreHints")) {
+                        ws.restoreDismissedHints()
+                        status = L10n.string("settings.general.restoredHintsStatus")
+                    }
+                    .disabled(ws.dismissedHints.isEmpty)
+                }
+            } header: {
+                Text(L10n.string("settings.general.header"))
+            }
+
+            Section {
+                LabeledContent(L10n.string("settings.library.folder")) {
                     HStack(spacing: 8) {
                         Text((ws.libraryRoot.path as NSString).abbreviatingWithTildeInPath)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .foregroundStyle(.secondary)
                             .help(ws.libraryRoot.path)
-                        Button("Choose…") { chooseLibrary() }
-                        Button("Reset") { ws.libraryRoot = NovelLibrary.defaultRoot }
+                        Button(L10n.string("settings.library.choose")) { chooseLibrary() }
+                        Button(L10n.string("settings.library.reset")) { ws.libraryRoot = NovelLibrary.defaultRoot }
                             .disabled(ws.libraryRoot.standardizedFileURL == NovelLibrary.defaultRoot.standardizedFileURL)
                     }
                 }
             } header: {
-                Text("Novel Library")
+                Text(L10n.string("settings.library.header"))
             } footer: {
-                Text("Default is ~/Documents/SlywriterNovels. Each sub-folder with chapters/ or project.json appears on the home screen; the folder name is the novel title.")
+                Text(L10n.string("settings.library.footer"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Section {
-                Picker("Provider", selection: $ws.ai.providerID) {
+                Picker(L10n.string("settings.ai.provider"), selection: $ws.ai.providerID) {
                     ForEach(
                         ProviderProfile.visibleCatalog(
                             currentProviderID: ws.ai.providerID,
@@ -75,7 +132,7 @@ struct SettingsPane: View {
                 }
 
                 if ws.ai.providerID == APIConfig.dzmmProviderID {
-                    Picker("DZMM API mode", selection: $ws.ai.dzmmMode) {
+                    Picker(L10n.string("settings.ai.dzmmMode"), selection: $ws.ai.dzmmMode) {
                         ForEach(DZMMAPIMode.allCases) { m in
                             Text(m.label).tag(m)
                         }
@@ -84,18 +141,18 @@ struct SettingsPane: View {
                 }
 
                 if ws.ai.providerID == APIConfig.ollamaProviderID {
-                    LabeledContent("Authentication") {
-                        Text("Ollama runs locally without an API key.")
+                    LabeledContent(L10n.string("settings.ai.authentication")) {
+                        Text(L10n.string("settings.ai.ollamaNote"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    LabeledContent("API Token") {
+                    LabeledContent(L10n.string("settings.ai.apiToken")) {
                         LiveSecureTextField(
                             text: $tokenDraft,
                             placeholder: hasStoredToken && !isTokenDirty
-                                ? "•••••••• (saved locally)"
-                                : "Paste API token",
+                                ? L10n.string("settings.ai.tokenSavedPlaceholder")
+                                : L10n.string("settings.ai.tokenPastePlaceholder"),
                             onEdit: {
                                 isTokenDirty = true
                             },
@@ -106,33 +163,33 @@ struct SettingsPane: View {
                         .frame(height: 22)
                     }
 
-                    LabeledContent("Token Status") {
+                    LabeledContent(L10n.string("settings.ai.tokenStatus")) {
                         HStack(spacing: 10) {
                             if isTokenDirty {
-                                Text("Unsaved token edit")
+                                Text(L10n.string("settings.ai.unsavedEdit"))
                                     .font(.caption)
                                     .foregroundStyle(.orange)
                             } else if hasStoredToken {
-                                Label("Saved locally", systemImage: "checkmark.shield.fill")
+                                Label(L10n.string("settings.ai.savedLocally"), systemImage: "checkmark.shield.fill")
                                     .font(.caption)
                                     .foregroundStyle(.green)
-                                Button("Clear") {
+                                Button(L10n.string("common.clear")) {
                                     tokenDraft = ""
                                     isTokenDirty = false
                                     _ = ws.updateAPIToken("", for: ws.ai.providerID)
-                                    status = ws.secretsStorageError.map { "Error: \($0)" } ?? "Cleared saved token."
+                                    status = ws.secretsStorageError.map { L10n.format("error.genericPrefix", $0) } ?? L10n.string("settings.ai.clearedToken")
                                 }
                                 .buttonStyle(.borderless)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             } else {
-                                Text("No token saved")
+                                Text(L10n.string("settings.ai.noTokenSaved"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
 
                             if ws.ai.providerID != APIConfig.dzmmProviderID {
-                                Link("Get API Key", destination: profile.help)
+                                Link(L10n.string("settings.ai.getAPIKey"), destination: profile.help)
                                     .font(.caption)
                             }
                         }
@@ -146,9 +203,9 @@ struct SettingsPane: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                DisclosureGroup("Advanced", isExpanded: $showAdvancedConnection) {
+                DisclosureGroup(L10n.string("settings.ai.advanced"), isExpanded: $showAdvancedConnection) {
                     TextField(
-                        "Custom API base URL",
+                        L10n.string("settings.ai.customBaseURL"),
                         text: Binding(
                             get: { ws.ai.customBaseURL ?? "" },
                             set: {
@@ -156,11 +213,11 @@ struct SettingsPane: View {
                                 ws.ai.save()
                             }
                         ),
-                        prompt: Text("Optional override URL")
+                        prompt: Text(L10n.string("settings.ai.customBaseURLPrompt"))
                     )
 
                     if profile.isThirdPartyProxy || ws.ai.customBaseURL != nil {
-                        Text("Privacy & key hygiene: prompts, active excerpts, worldbook, and story memory are sent to the configured API endpoint. Tokens live locally in ~/Library/Application Support/SlyWriter/secrets.json (mode 0600) — rotate any token exposed in chats, issues, or screenshots.")
+                        Text(L10n.string("settings.ai.privacyNote"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -169,14 +226,14 @@ struct SettingsPane: View {
 
                 HStack(spacing: 10) {
                     if ws.ai.providerID != APIConfig.ollamaProviderID {
-                        Button("Update Key") {
+                        Button(L10n.string("settings.ai.updateKey")) {
                             saveKeyAction()
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(!isTokenDirty && tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
-                    Button("Test Connection") {
+                    Button(L10n.string("settings.ai.testConnection")) {
                         Task { await test() }
                     }
                     .disabled(testing)
@@ -196,7 +253,7 @@ struct SettingsPane: View {
                     }
                 }
             } header: {
-                Text("AI Connection")
+                Text(L10n.string("settings.ai.header"))
             }
 
             Section {
@@ -206,7 +263,7 @@ struct SettingsPane: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            TextField("Search or enter custom model ID…", text: $modelFilterText)
+                            TextField(L10n.string("settings.model.searchPlaceholder"), text: $modelFilterText)
                                 .textFieldStyle(.plain)
                                 .font(.callout)
                                 .onSubmit { applyCustomModelFilterIfNeeded() }
@@ -233,7 +290,7 @@ struct SettingsPane: View {
                         )
 
                         if ws.ai.providerID == APIConfig.dzmmProviderID {
-                            Button("Refresh Models") {
+                            Button(L10n.string("settings.model.refresh")) {
                                 Task { await refreshDZMMCatalog() }
                             }
                             .controlSize(.small)
@@ -263,30 +320,30 @@ struct SettingsPane: View {
                     )
 
                     HStack {
-                        Text("Default: \(ws.ai.model)")
+                        Text(L10n.format("settings.model.defaultLabel", ws.ai.model))
                             .font(.caption.weight(.medium))
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
-                        Text("\(availableModels.count) models available")
+                        Text(L10n.format("settings.model.availableCount", availableModels.count))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
 
                     Text(
                         activeWindowSpec.isAssumed
-                        ? "Context window: ~16K assumed (custom model ID; you can still send larger prompts)."
-                        : "Context window: \(ModelWindowSpec.formatTokenCount(activeWindowSpec.contextWindow)) (\(activeWindowSpec.contextWindow.formatted()) tokens)"
+                        ? L10n.string("settings.model.contextAssumed")
+                        : L10n.format("settings.model.contextKnown", ModelWindowSpec.formatTokenCount(activeWindowSpec.contextWindow), activeWindowSpec.contextWindow.formatted())
                     )
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
 
-                LabeledContent("Max Output Tokens") {
+                LabeledContent(L10n.string("modelSelector.maxOutputTokens")) {
                     HStack(spacing: 8) {
                         TextField(
-                            "Max output tokens",
+                            L10n.string("modelSelector.maxOutputTokens"),
                             value: Binding(
                                 get: { ws.ai.maxTokens },
                                 set: { ws.setMaxTokens($0) }
@@ -298,10 +355,10 @@ struct SettingsPane: View {
                         .font(.body.monospacedDigit())
                         .frame(width: 90)
 
-                        Menu("Presets") {
-                            Button("0 (omit max_tokens)") { ws.setMaxTokens(0) }
-                            Button("800 (DZMM standard)") { ws.setMaxTokens(800) }
-                            Button("1,200 (default)") { ws.setMaxTokens(1_200) }
+                        Menu(L10n.string("settings.model.presets")) {
+                            Button(L10n.string("settings.model.preset0")) { ws.setMaxTokens(0) }
+                            Button(L10n.string("settings.model.preset800")) { ws.setMaxTokens(800) }
+                            Button(L10n.string("settings.model.preset1200")) { ws.setMaxTokens(1_200) }
                             Button("2,048") { ws.setMaxTokens(2_048) }
                             Button("4,096") { ws.setMaxTokens(4_096) }
                             Button("8,192") { ws.setMaxTokens(8_192) }
@@ -310,9 +367,9 @@ struct SettingsPane: View {
                     }
                 }
             } header: {
-                Text("Default Model & Output Budget")
+                Text(L10n.string("settings.model.header"))
             } footer: {
-                Text("Caps completion length per reply (800–1200 recommended for DZMM). Set 0 to omit max_tokens. Right-click any model row to apply it to all functions.")
+                Text(L10n.string("settings.model.footer"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -348,8 +405,8 @@ struct SettingsPane: View {
 
     private func chooseLibrary() {
         let panel = NSOpenPanel()
-        panel.prompt = "Use as Library"
-        panel.message = "Choose the folder that contains your novel folders."
+        panel.prompt = L10n.string("settings.library.panelPrompt")
+        panel.message = L10n.string("settings.library.panelMessage")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
@@ -362,11 +419,11 @@ struct SettingsPane: View {
         let wroteKey = commitTokenIfDirty()
         ws.ai.save()
         if let storageErr = ws.secretsStorageError {
-            status = "Error: \(storageErr)"
+            status = L10n.format("error.genericPrefix", storageErr)
         } else if wroteKey && ws.ai.providerID == APIConfig.dzmmProviderID && ws.hasToken(for: APIConfig.dzmmProviderID) {
-            Task { await refreshDZMMCatalog(prefixMessage: "Saved token locally.") }
+            Task { await refreshDZMMCatalog(prefixMessage: L10n.string("settings.ai.savedToken")) }
         } else {
-            status = wroteKey ? "Saved token locally." : "Cleared saved token."
+            status = wroteKey ? L10n.string("settings.ai.savedToken") : L10n.string("settings.ai.clearedToken")
         }
     }
 
@@ -391,9 +448,9 @@ struct SettingsPane: View {
         defer { refreshingModels = false }
         if let count = await ws.refreshRemoteModelCatalogNow() {
             let prefix = prefixMessage.map { "\($0) " } ?? ""
-            status = "\(prefix)Loaded \(count) live models from DZMM."
+            status = prefix + L10n.format("settings.model.loadedLive", count)
         } else {
-            status = prefixMessage ?? "Could not fetch live model list — using built-in DZMM presets."
+            status = prefixMessage ?? L10n.string("settings.model.liveFallback")
         }
     }
 

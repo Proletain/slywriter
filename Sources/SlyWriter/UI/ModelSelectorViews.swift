@@ -59,12 +59,8 @@ struct ModelSelectorButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(
-            differsFromGlobal
-            ? "\(task.title) model: \(activeModelID) (\(ProviderProfile.find(activeProviderID).label), custom override)"
-            : "\(task.title) model: \(activeModelID) (\(ProviderProfile.find(activeProviderID).label))"
-        )
-        .accessibilityLabel("\(task.title) model: \(activeModelID) (\(ProviderProfile.find(activeProviderID).label))")
+        .help(L10n.format("modelSelector.buttonHelp", task.title, activeModelID, ProviderProfile.find(activeProviderID).label))
+        .accessibilityLabel(L10n.format("modelSelector.buttonHelp", task.title, activeModelID, ProviderProfile.find(activeProviderID).label))
         .popover(isPresented: $showPopover, arrowEdge: .bottom) {
             ModelSelectorPopover(
                 task: task,
@@ -115,7 +111,7 @@ struct ModelSelectorPopover: View {
         let activeProviderIDs = configuredProviderIDs
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("\(task.title) Model")
+                Text(L10n.format("modelSelector.headerTitle", task.title))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -128,7 +124,7 @@ struct ModelSelectorPopover: View {
             }
 
             if activeProviderIDs.isEmpty {
-                Text("No API keys configured yet. Add an API key in Settings (⌘,) to see available models.")
+                Text(L10n.string("modelSelector.noKeys"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -138,7 +134,7 @@ struct ModelSelectorPopover: View {
                     Image(systemName: "magnifyingglass")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    TextField("Search models or providers…", text: $searchOrCustomModel)
+                    TextField(L10n.string("modelSelector.searchPlaceholder"), text: $searchOrCustomModel)
                         .textFieldStyle(.plain)
                         .font(.caption)
                         .onSubmit { applySearchOrCustomTyped() }
@@ -151,7 +147,7 @@ struct ModelSelectorPopover: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
-                        .help("Clear filter")
+                        .help(L10n.string("modelSelector.clearFilter"))
                     }
                 }
                 .padding(.horizontal, 8)
@@ -192,12 +188,12 @@ struct ModelSelectorPopover: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Text("Max output tokens")
+                        Text(L10n.string("modelSelector.maxOutputTokens"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                         Spacer()
                         TextField(
-                            "Max",
+                            L10n.string("modelSelector.maxPlaceholder"),
                             value: Binding(
                                 get: { ws.ai.maxTokens },
                                 set: { ws.setMaxTokens($0) }
@@ -212,7 +208,7 @@ struct ModelSelectorPopover: View {
                     HStack(spacing: 4) {
                         ForEach([800, 1_200, 2_048, 4_096, 0], id: \.self) { preset in
                             let isCurrent = ws.ai.maxTokens == preset
-                            Button(preset == 0 ? "Auto" : "\(preset)") {
+                            Button(preset == 0 ? L10n.string("modelSelector.auto") : "\(preset)") {
                                 ws.setMaxTokens(preset)
                             }
                             .font(.caption2.monospacedDigit())
@@ -344,7 +340,7 @@ struct ModelListPickerSection: View {
                             Image(systemName: "plus.circle.fill")
                                 .font(.caption)
                                 .foregroundStyle(Color.accentColor)
-                            Text("Use custom model \"\(trimmedFilter)\"")
+                            Text(L10n.format("modelSelector.useCustomModel", trimmedFilter))
                                 .font(.system(size: 12, weight: .medium))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -362,7 +358,7 @@ struct ModelListPickerSection: View {
                 }
 
                 if hasAnyFavorites && !visibleFavorites.isEmpty {
-                    sectionHeader("Favourites")
+                    sectionHeader(L10n.string("modelSelector.section.favourites"))
                     ForEach(visibleFavorites, id: \.self) { ref in
                         let available = availableSet(for: ref.providerID).contains(ref.modelID)
                         ModelPickerRow(
@@ -385,7 +381,7 @@ struct ModelListPickerSection: View {
                 }
 
                 if !visibleRecents.isEmpty {
-                    sectionHeader("Recent")
+                    sectionHeader(L10n.string("modelSelector.section.recent"))
                         .padding(.top, hasAnyFavorites && !visibleFavorites.isEmpty ? 4 : 0)
                     ForEach(visibleRecents, id: \.self) { ref in
                         ModelPickerRow(
@@ -405,13 +401,13 @@ struct ModelListPickerSection: View {
                     let hasKey = ws.hasToken(for: section.providerID)
                     let headerTitle = isMultiProvider
                         ? ProviderProfile.find(section.providerID).label
-                        : "All models"
+                        : L10n.string("modelSelector.section.allModels")
                     let trailingHint: String? = {
                         if isMultiProvider && !hasKey {
-                            return "No key"
+                            return L10n.string("modelSelector.noKey")
                         }
                         if idx == 0 && !hasAnyFavorites {
-                            return "Click ★ to pin"
+                            return L10n.string("modelSelector.clickStarToPin")
                         }
                         return nil
                     }()
@@ -433,7 +429,7 @@ struct ModelListPickerSection: View {
                 }
 
                 if !showCustomRow && visibleFavorites.isEmpty && visibleRecents.isEmpty && visibleSections.isEmpty {
-                    Text("No matching models")
+                    Text(L10n.string("modelSelector.noMatches"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
@@ -570,7 +566,7 @@ private struct ModelPickerRow: View {
                     Spacer(minLength: 4)
 
                     if !isAvailable {
-                        Text("Unavailable")
+                        Text(L10n.string("modelSelector.unavailable"))
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
@@ -622,17 +618,17 @@ private struct ModelPickerRow: View {
         .onHover { isRowHovered = $0 }
         .contextMenu {
             if isAvailable {
-                Button("Use for all functions") {
+                Button(L10n.string("modelSelector.useForAll")) {
                     onUseForAll()
                 }
                 Divider()
             }
-            Button(isStarred ? "Remove Favourite" : "Add to Favourites") {
+            Button(isStarred ? L10n.string("modelSelector.removeFavourite") : L10n.string("modelSelector.addFavourite")) {
                 toggleStar()
             }
             .disabled(!canToggleStar)
 
-            Button("Copy model ID") {
+            Button(L10n.string("modelSelector.copyModelID")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(modelID, forType: .string)
             }
@@ -733,7 +729,7 @@ struct TokenRingGauge: View {
         .onHover { isHovered = $0 }
         .help(tooltipText)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Context window usage \(percentageText)")
+        .accessibilityLabel(L10n.format("modelSelector.contextUsageAccessibility", percentageText))
         .accessibilityValue(tooltipText)
     }
 }

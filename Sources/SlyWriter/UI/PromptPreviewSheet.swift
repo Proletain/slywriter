@@ -12,7 +12,7 @@ struct PromptPreviewSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Prompt Preview · \(action.title)")
+                    Text(L10n.format("promptPreview.title", action.title))
                         .font(.title3.bold())
                     if let bundle, let estimate {
                         HStack(spacing: 10) {
@@ -20,16 +20,16 @@ struct PromptPreviewSheet: View {
                                 .font(.caption.monospacedDigit().weight(estimate.isOverWindow ? .semibold : .regular))
                                 .foregroundStyle(estimate.isOverWindow ? .orange : .secondary)
                             if ws.ai.maxTokens > 0 {
-                                Text("max_tokens: \(ws.ai.maxTokens.formatted())")
+                                Text(L10n.format("promptPreview.maxTokens", ws.ai.maxTokens.formatted()))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                             if !bundle.matchedLorebookTitles.isEmpty {
-                                Text("Lorebook hits: \(bundle.matchedLorebookTitles.joined(separator: ", "))")
+                                Text(L10n.format("promptPreview.lorebookHits", bundle.matchedLorebookTitles.joined(separator: ", ")))
                                     .font(.caption)
                                     .foregroundStyle(Color.accentColor)
                             } else {
-                                Text("Lorebook hits: none")
+                                Text(L10n.string("promptPreview.lorebookNone"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -37,7 +37,7 @@ struct PromptPreviewSheet: View {
                     }
                 }
                 Spacer()
-                Button("Close") { dismiss() }
+                Button(L10n.string("common.close")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
 
@@ -74,7 +74,7 @@ struct PromptPreviewSheet: View {
                     }
                 }
             } else {
-                Text("Open a project and file to preview the prompt.")
+                Text(L10n.string("promptPreview.empty"))
                     .foregroundStyle(.secondary)
             }
         }

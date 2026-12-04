@@ -45,13 +45,13 @@ struct NavigatorSidebar: View {
                     Image(systemName: "books.vertical")
                         .font(.system(size: 28))
                         .foregroundStyle(.secondary)
-                    Text("No Novel Open")
+                    Text(L10n.string("sidebar.noNovelOpen"))
                         .font(.headline)
-                    Text("Open or create a project folder to see chapters and story files.")
+                    Text(L10n.string("sidebar.noNovelOpen.detail"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("Open Folder…") { ws.requestOpenFolder() }
+                    Button(L10n.string("home.openFolder")) { ws.requestOpenFolder() }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                     Spacer()
@@ -92,14 +92,14 @@ struct NavigatorSidebar: View {
                 .environmentObject(ws)
         }
         .confirmationDialog(
-            "Move \"\(pendingTrashTarget?.filename ?? "")\" to the Trash?",
+            L10n.format("sidebar.trash.confirmTitle", pendingTrashTarget?.filename ?? ""),
             isPresented: Binding(
                 get: { pendingTrashTarget != nil },
                 set: { if !$0 { pendingTrashTarget = nil } }
             ),
             titleVisibility: .visible
         ) {
-            Button("Move to Trash", role: .destructive) {
+            Button(L10n.string("home.trash.confirmAction"), role: .destructive) {
                 guard let target = pendingTrashTarget else { return }
                 pendingTrashTarget = nil
                 Task {
@@ -109,11 +109,11 @@ struct NavigatorSidebar: View {
                     }
                 }
             }
-            Button("Cancel", role: .cancel) {
+            Button(L10n.string("common.cancel"), role: .cancel) {
                 pendingTrashTarget = nil
             }
         } message: {
-            Text("You can restore the file from the macOS Trash if needed.")
+            Text(L10n.string("sidebar.trash.confirmMessage"))
         }
     }
 
@@ -142,10 +142,10 @@ struct NavigatorSidebar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Click to rename novel folder")
+                .help(L10n.string("sidebar.renameNovel.help"))
                 .contextMenu {
-                    Button("Rename Novel…") { ws.showRenameOpenNovelSheet = true }
-                    Button("Reveal in Finder") { ws.revealInFinder(project.root) }
+                    Button(L10n.string("home.card.rename")) { ws.showRenameOpenNovelSheet = true }
+                    Button(L10n.string("common.revealInFinder")) { ws.revealInFinder(project.root) }
                 }
 
                 Spacer()
@@ -153,11 +153,11 @@ struct NavigatorSidebar: View {
                 Button {
                     ws.newChapter()
                 } label: {
-                    Label("New Chapter", systemImage: "plus")
+                    Label(L10n.string("app.newChapter"), systemImage: "plus")
                         .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
-                .help("Create next chapter in chapters/")
+                .help(L10n.string("sidebar.newChapter.help"))
             }
 
             if ws.isCurrentProjectOutsideLibrary {
@@ -165,11 +165,11 @@ struct NavigatorSidebar: View {
                     Image(systemName: "tray.and.arrow.down")
                         .font(.caption2)
                         .foregroundStyle(.orange)
-                    Text("Outside library")
+                    Text(L10n.string("sidebar.outsideLibrary"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Import…") {
+                    Button(L10n.string("sidebar.import")) {
                         ws.showImportSheet = true
                     }
                     .font(.caption2.weight(.semibold))
@@ -187,7 +187,7 @@ struct NavigatorSidebar: View {
     private var chaptersSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label("Manuscript", systemImage: "book.pages")
+                Label(L10n.string("sidebar.manuscript"), systemImage: "book.pages")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -207,7 +207,7 @@ struct NavigatorSidebar: View {
                 Button {
                     ws.newChapter()
                 } label: {
-                    Label("Create Chapter 1", systemImage: "doc.badge.plus")
+                    Label(L10n.string("sidebar.createChapter1"), systemImage: "doc.badge.plus")
                         .font(.caption)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -224,9 +224,10 @@ struct NavigatorSidebar: View {
                             Image(systemName: isSelected ? "doc.text.fill" : "doc.text")
                                 .font(.caption)
                                 .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                            Text(ch.title)
+                            Text(ChapterDisplay(chapter: ch).singleLine)
                                 .font(.callout)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                             Spacer()
                             if let m = ws.chapterMetrics[ch.url] {
                                 Text(m.compactDisplay)
@@ -254,7 +255,7 @@ struct NavigatorSidebar: View {
 
     private var projectAreasSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("STORY FILES")
+            Text(L10n.string("sidebar.storyFiles"))
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 12)
@@ -298,7 +299,7 @@ struct NavigatorSidebar: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
-                            .help("New file in \(area.folderName)/")
+                            .help(L10n.format("sidebar.newAreaFile.help", area.folderName))
                         } else if area == .memory {
                             Button {
                                 ws.showMemorySheet = true
@@ -308,7 +309,7 @@ struct NavigatorSidebar: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
-                            .help("Open Memory Chart Review")
+                            .help(L10n.string("sidebar.openMemoryReview.help"))
                         }
                     }
                     .padding(.horizontal, 12)
@@ -316,7 +317,7 @@ struct NavigatorSidebar: View {
 
                     if isExpanded {
                         if files.isEmpty {
-                            Text("Empty")
+                            Text(L10n.string("sidebar.empty"))
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                                 .padding(.leading, 32)
@@ -359,31 +360,31 @@ struct NavigatorSidebar: View {
     // Shared native .contextMenu for chapters and auxiliary files (§2.2, §3.4)
     @ViewBuilder
     private func fileContextMenu(for target: FileMenuTarget) -> some View {
-        Button("Reveal in Finder") {
+        Button(L10n.string("common.revealInFinder")) {
             ws.revealInFinder(target.url)
         }
-        Button("Rename…") {
+        Button(L10n.string("sidebar.context.rename")) {
             renamingTarget = target
         }
-        Button("Duplicate") {
+        Button(L10n.string("sidebar.context.duplicate")) {
             switch target {
             case .chapter(let ch): ws.duplicateChapter(ch)
             case .auxiliary(let item): ws.duplicateAuxiliaryFile(item)
             }
         }
-        Button("Copy Path") {
+        Button(L10n.string("sidebar.context.copyPath")) {
             ws.copyPath(target.url)
         }
 
         if case .chapter(let ch) = target {
             Divider()
-            Button("New Chapter After") {
+            Button(L10n.string("sidebar.context.newChapterAfter")) {
                 ws.newChapterAfter(ch)
             }
         }
 
         Divider()
-        Button("Move to Trash…", role: .destructive) {
+        Button(L10n.string("home.card.moveToTrash"), role: .destructive) {
             pendingTrashTarget = target
         }
     }
@@ -393,7 +394,9 @@ struct NavigatorSidebar: View {
             Circle()
                 .fill(ws.hasAPIKey ? Color.green : Color.orange)
                 .frame(width: 7, height: 7)
-            Text(ws.hasAPIKey ? "\(ProviderProfile.find(ws.ai.providerID).label) ready" : "API key needed")
+            Text(ws.hasAPIKey
+                 ? L10n.format("sidebar.providerReady", ProviderProfile.find(ws.ai.providerID).label)
+                 : L10n.string("sidebar.apiKeyNeeded"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -402,7 +405,7 @@ struct NavigatorSidebar: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("Settings (⌘,)")
+            .help(L10n.string("home.settingsShortcut"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -434,11 +437,11 @@ struct NavigatorSidebar: View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
-                Text(chapterParts != nil ? "Rename Chapter" : "Rename File")
+                Text(chapterParts != nil ? L10n.string("sidebar.renameSheet.chapterTitle") : L10n.string("sidebar.renameSheet.fileTitle"))
                     .font(.headline)
 
                 if let parts = chapterParts, let prefix = parts.lockedPrefix {
-                    Text("The chapter number prefix is locked so chapter ordering stays intact.")
+                    Text(L10n.string("sidebar.renameSheet.lockedPrefixNote"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -450,23 +453,23 @@ struct NavigatorSidebar: View {
                             .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.16)))
                             .foregroundStyle(.secondary)
 
-                        TextField("Chapter title", text: $editableText)
+                        TextField(L10n.string("sidebar.renameSheet.chapterPlaceholder"), text: $editableText)
                             .textFieldStyle(.roundedBorder)
                             .onSubmit { commit() }
                     }
 
                     if editableText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("Warning: leaving the title empty keeps only \"\(prefix)\".")
+                        Text(L10n.format("sidebar.renameSheet.emptyTitleWarning", prefix))
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
                 } else {
-                    TextField("Filename", text: $editableText)
+                    TextField(L10n.string("sidebar.renameSheet.filenamePlaceholder"), text: $editableText)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { commit() }
 
                     if chapterParts != nil {
-                        Text("This chapter has no numeric prefix; renaming may change its alphabetical position.")
+                        Text(L10n.string("sidebar.renameSheet.noPrefixWarning"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -480,9 +483,9 @@ struct NavigatorSidebar: View {
 
                 HStack {
                     Spacer()
-                    Button("Cancel") { dismiss() }
+                    Button(L10n.string("common.cancel")) { dismiss() }
                         .keyboardShortcut(.cancelAction)
-                    Button("Rename") { commit() }
+                    Button(L10n.string("sidebar.renameSheet.renameAction")) { commit() }
                         .buttonStyle(.borderedProminent)
                 }
             }
@@ -514,17 +517,17 @@ private struct NewAreaFileSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("New \(area.title) File")
+            Text(L10n.format("sidebar.newAreaFile.title", area.title))
                 .font(.headline)
-            Text("Created inside `\(area.folderName)/` as a `.md` file.")
+            Text(L10n.format("sidebar.newAreaFile.subtitle", area.folderName))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            TextField("File name (e.g. character-elena)", text: $filename)
+            TextField(L10n.string("sidebar.newAreaFile.placeholder"), text: $filename)
                 .textFieldStyle(.roundedBorder)
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Create") {
+                Button(L10n.string("common.cancel")) { dismiss() }
+                Button(L10n.string("sidebar.newAreaFile.create")) {
                     onCreate(filename)
                     dismiss()
                 }

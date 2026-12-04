@@ -3,13 +3,16 @@ import SwiftUI
 struct NewNovelDialog: View {
     @EnvironmentObject var ws: WorkspaceStore
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(AppLanguage.askContentLanguageKey) private var askContentLanguage = true
+    @AppStorage(AppLanguage.defaultContentLanguageKey) private var defaultContentLanguageRaw = L10n.launchResolvedLanguage.contentLanguage.rawValue
 
-    @State private var title = "My Novel"
+    @State private var title = L10n.string("novelDialog.new.defaultTitle")
     @State private var seedSample = true
+    @State private var contentLanguage: ContentLanguage = L10n.launchResolvedLanguage.contentLanguage
 
     private var validationError: String? {
         do {
-            _ = try NovelLibrary.sanitizeNovelName(title, fallback: "My Novel")
+            _ = try NovelLibrary.sanitizeNovelName(title, fallback: L10n.string("novelDialog.new.defaultTitle"))
             return nil
         } catch {
             return error.localizedDescription
@@ -18,23 +21,31 @@ struct NewNovelDialog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("New Novel")
+            Text(L10n.string("novelDialog.new.title"))
                 .font(.title3.bold())
 
-            Text("Creates a novel folder inside `\((ws.libraryRoot.path as NSString).abbreviatingWithTildeInPath)`. The folder name is the novel's title.")
+            Text(L10n.format("novelDialog.new.subtitle", (ws.libraryRoot.path as NSString).abbreviatingWithTildeInPath))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Novel title (folder name)")
+                Text(L10n.string("novelDialog.new.fieldLabel"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                TextField("e.g. 男娘风华录 or Harbor Rain", text: $title)
+                TextField(L10n.string("novelDialog.new.fieldPlaceholder"), text: $title)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { create() }
             }
 
-            Toggle("Include starter sample chapters & worldbook", isOn: $seedSample)
+            if askContentLanguage {
+                Picker(L10n.string("novelDialog.new.contentLanguage"), selection: $contentLanguage) {
+                    ForEach(ContentLanguage.allCases) { lang in
+                        Text(lang.displayName).tag(lang)
+                    }
+                }
+            }
+
+            Toggle(L10n.string("novelDialog.new.includeSample"), isOn: $seedSample)
                 .font(.callout)
 
             if let err = validationError {
@@ -45,24 +56,32 @@ struct NewNovelDialog: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button(L10n.string("common.cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Create Novel") { create() }
+                Button(L10n.string("novelDialog.new.create")) { create() }
                     .buttonStyle(.borderedProminent)
                     .disabled(validationError != nil || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
         .frame(width: 420)
+        .onAppear {
+            contentLanguage = askContentLanguage
+                ? L10n.launchResolvedLanguage.contentLanguage
+                : (ContentLanguage(rawValue: defaultContentLanguageRaw) ?? L10n.launchResolvedLanguage.contentLanguage)
+        }
     }
 
     private func create() {
         guard validationError == nil else { return }
         let chosenTitle = title
         let includeSample = seedSample
+        let chosenLang = askContentLanguage
+            ? contentLanguage
+            : (ContentLanguage(rawValue: defaultContentLanguageRaw) ?? L10n.launchResolvedLanguage.contentLanguage)
         dismiss()
         Task {
-            await ws.createNewNovel(title: chosenTitle, seedSample: includeSample)
+            await ws.createNewNovel(title: chosenTitle, seedSample: includeSample, contentLanguage: chosenLang)
         }
     }
 }
@@ -104,14 +123,14 @@ struct RenameNovelDialog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Rename Novel")
+            Text(L10n.string("novelDialog.rename.title"))
                 .font(.title3.bold())
 
-            Text("Renames the novel's folder on disk. All chapters, prompts, lorebook entries, and cursor state are preserved.")
+            Text(L10n.string("novelDialog.rename.subtitle"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            TextField("Novel folder name", text: $name)
+            TextField(L10n.string("novelDialog.rename.placeholder"), text: $name)
                 .textFieldStyle(.roundedBorder)
                 .onChange(of: name) { _, _ in submitError = nil }
                 .onSubmit { commit() }
@@ -124,10 +143,10 @@ struct RenameNovelDialog: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button(L10n.string("common.cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
-                Button("Rename") { commit() }
+                Button(L10n.string("sidebar.renameSheet.renameAction")) { commit() }
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || liveValidationError != nil)
             }
@@ -173,10 +192,10 @@ struct ImportNovelDialog: View {
         )
 
         VStack(alignment: .leading, spacing: 14) {
-            Text("Import Novel into Library")
+            Text(L10n.string("novelDialog.import.title"))
                 .font(.title3.bold())
 
-            Text("Imports `chapters/`, `notes/`, `inspiration/`, `memory/`, `worldbook/`, `prompts/`, `scene/`, `style/`, `chat/`, and `project.json` from:")
+            Text(L10n.string("novelDialog.import.subtitle"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -186,14 +205,14 @@ struct ImportNovelDialog: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
 
-            Picker("Method", selection: $mode) {
+            Picker(L10n.string("novelDialog.import.method"), selection: $mode) {
                 ForEach(LibraryImportMode.allCases) { m in
                     Text(m.label).tag(m)
                 }
             }
             .pickerStyle(.radioGroup)
 
-            Text("Target folder: `\((destPreview.path as NSString).abbreviatingWithTildeInPath)` (you can rename the novel afterwards).")
+            Text(L10n.format("novelDialog.import.targetFolder", (destPreview.path as NSString).abbreviatingWithTildeInPath))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
@@ -205,10 +224,10 @@ struct ImportNovelDialog: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button(L10n.string("common.cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
-                Button(mode == .copy ? "Copy & Open" : "Move & Open") {
+                Button(mode == .copy ? L10n.string("novelDialog.import.copyAndOpen") : L10n.string("novelDialog.import.moveAndOpen")) {
                     runImport()
                 }
                 .buttonStyle(.borderedProminent)

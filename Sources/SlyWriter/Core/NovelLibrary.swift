@@ -151,6 +151,12 @@ enum NovelLibrary {
         defaults.set(raw, forKey: recentsDefaultsKey)
     }
 
+    static func removeRecent(_ url: URL, _ defaults: UserDefaults = .standard) {
+        var raw = (defaults.dictionary(forKey: recentsDefaultsKey) as? [String: Double]) ?? [:]
+        raw.removeValue(forKey: url.standardizedFileURL.path)
+        defaults.set(raw, forKey: recentsDefaultsKey)
+    }
+
     private static func latestModification(_ url: URL) -> Date {
         let fm = FileManager.default
         var latest = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast

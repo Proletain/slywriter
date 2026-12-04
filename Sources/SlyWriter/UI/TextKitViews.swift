@@ -344,7 +344,7 @@ struct SteeringTextView: NSViewRepresentable {
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
-        tv.setAccessibilityLabel("Steering input")
+        tv.setAccessibilityLabel(L10n.string("cowriter.steering.accessibility"))
         tv.string = text
         tv.delegate = context.coordinator
         scroll.documentView = tv
@@ -487,7 +487,7 @@ struct DraftTextView: NSViewRepresentable {
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
-        tv.setAccessibilityLabel("Draft output")
+        tv.setAccessibilityLabel(L10n.string("cowriter.output.accessibility"))
         tv.string = text
         tv.delegate = context.coordinator
         scroll.documentView = tv
@@ -891,7 +891,7 @@ struct AutoGrowingChatInputView: NSViewRepresentable {
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
-        tv.setAccessibilityLabel("Chat message composer")
+        tv.setAccessibilityLabel(L10n.string("chat.composer.accessibility"))
 
         tv.onFocusChange = onFocusChange
         tv.onSubmitShortcut = onSend

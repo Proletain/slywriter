@@ -3,9 +3,15 @@ import SwiftUI
 
 struct MemoryEditor: View {
     private enum Mode: String, CaseIterable, Identifiable {
-        case table = "Table"
-        case markdown = "Markdown"
+        case table
+        case markdown
         var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .table: return L10n.string("memory.mode.table")
+            case .markdown: return L10n.string("memory.mode.markdown")
+            }
+        }
     }
 
     private struct CellCoord: Hashable {
@@ -33,7 +39,7 @@ struct MemoryEditor: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     Text(err).font(.caption)
                     Spacer()
-                    Button("Dismiss") { ws.memoryError = nil }
+                    Button(L10n.string("common.dismiss")) { ws.memoryError = nil }
                         .font(.caption)
                         .buttonStyle(.borderless)
                 }
@@ -62,9 +68,9 @@ struct MemoryEditor: View {
     private var headerBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Story Memory Chart")
+                Text(L10n.string("memory.title"))
                     .font(.title2.bold())
-                Text("`memory/chart.md` — authoritative story state injected into every AI request.")
+                Text(L10n.string("memory.subtitle"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -72,12 +78,12 @@ struct MemoryEditor: View {
             Spacer()
 
             if ws.memoryProposal == nil {
-                Picker("View", selection: Binding(
+                Picker(L10n.string("memory.view"), selection: Binding(
                     get: { mode },
                     set: { switchMode(to: $0) }
                 )) {
                     ForEach(Mode.allCases) { m in
-                        Text(m.rawValue).tag(m)
+                        Text(m.label).tag(m)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -85,7 +91,7 @@ struct MemoryEditor: View {
                 .frame(width: 170)
             }
 
-            Button("Done") {
+            Button(L10n.string("common.done")) {
                 syncTableToMarkdownIfNeeded()
                 _ = ws.saveMemory()
                 dismiss()
@@ -103,7 +109,7 @@ struct MemoryEditor: View {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(.orange)
-                    Text("Table view unavailable: \(notice) Editing raw Markdown — the file is still injected verbatim into prompts.")
+                    Text(L10n.format("memory.tableUnavailable", notice))
                         .font(.caption)
                     Spacer()
                 }
@@ -134,7 +140,7 @@ struct MemoryEditor: View {
                         focusedCell = CellCoord(row: doc.rows.count - 1, col: targetCol)
                     }
                 } label: {
-                    Label("Add Row", systemImage: "plus")
+                    Label(L10n.string("memory.addRow"), systemImage: "plus")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -144,7 +150,7 @@ struct MemoryEditor: View {
                     newColumnName = ""
                     showAddColumnSheet = true
                 } label: {
-                    Label("Add Column…", systemImage: "rectangle.split.3x1")
+                    Label(L10n.string("memory.addColumn"), systemImage: "rectangle.split.3x1")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -152,7 +158,7 @@ struct MemoryEditor: View {
 
                 Spacer()
 
-                Text("Tab moves right · Return moves down · `|` in cells is escaped automatically")
+                Text(L10n.string("memory.tableTips"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -165,7 +171,7 @@ struct MemoryEditor: View {
                             Color.clear.frame(width: 30, height: 30)
                             ForEach(Array(doc.headers.enumerated()), id: \.offset) { colIdx, header in
                                 HStack(spacing: 4) {
-                                    TextField("Column", text: Binding(
+                                    TextField(L10n.string("memory.columnPlaceholder"), text: Binding(
                                         get: { tableDoc?.headers[safe: colIdx] ?? header },
                                         set: { newVal in
                                             mutateTable {
@@ -187,7 +193,7 @@ struct MemoryEditor: View {
                                                 .foregroundStyle(.tertiary)
                                         }
                                         .buttonStyle(.plain)
-                                        .help("Remove column \"\(header)\"")
+                                        .help(L10n.format("memory.removeColumn.help", header))
                                     }
                                 }
                                 .padding(.horizontal, 8)
@@ -199,7 +205,7 @@ struct MemoryEditor: View {
                         }
 
                         if doc.rows.isEmpty {
-                            Text("No rows yet — click \"Add Row\" above to record story facts, characters, or threads.")
+                            Text(L10n.string("memory.noRows"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(16)
@@ -215,7 +221,7 @@ struct MemoryEditor: View {
                                             .frame(width: 30, height: 28)
                                     }
                                     .buttonStyle(.plain)
-                                    .help("Delete row \(rowIdx + 1)")
+                                    .help(L10n.format("memory.deleteRow.help", rowIdx + 1))
 
                                     ForEach(Array(doc.headers.enumerated()), id: \.offset) { colIdx, header in
                                         TextField("", text: Binding(
@@ -260,7 +266,7 @@ struct MemoryEditor: View {
 
     private var footerToolbar: some View {
         HStack(spacing: 10) {
-            Button("Save Chart") {
+            Button(L10n.string("memory.saveChart")) {
                 syncTableToMarkdownIfNeeded()
                 _ = ws.saveMemory()
             }
@@ -270,7 +276,7 @@ struct MemoryEditor: View {
                 syncTableToMarkdownIfNeeded()
                 Task { await ws.proposeMemoryUpdate() }
             } label: {
-                Label("Propose Update from Chapter", systemImage: "sparkles")
+                Label(L10n.string("memory.proposeUpdate"), systemImage: "sparkles")
             }
             .buttonStyle(.bordered)
             .disabled(ws.memoryBusy || ws.currentChapter == nil)
@@ -279,7 +285,7 @@ struct MemoryEditor: View {
 
             if ws.memoryBusy {
                 ProgressView().controlSize(.small)
-                Text("Analyzing chapter…")
+                Text(L10n.string("memory.analyzingChapter"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -297,18 +303,18 @@ struct MemoryEditor: View {
     private func proposalReviewView(_ proposal: MemoryProposal) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Label("Review Proposed Memory Update", systemImage: "doc.text.magnifyingglass")
+                Label(L10n.string("memory.reviewProposal"), systemImage: "doc.text.magnifyingglass")
                     .font(.headline)
                 Spacer()
-                diffBadge("+\(proposal.addedCount) added", color: .green)
-                diffBadge("~\(proposal.modifiedCount) modified", color: .orange)
-                diffBadge("-\(proposal.removedCount) removed", color: .red)
+                diffBadge(L10n.format("memory.diff.added", proposal.addedCount), color: .green)
+                diffBadge(L10n.format("memory.diff.modified", proposal.modifiedCount), color: .orange)
+                diffBadge(L10n.format("memory.diff.removed", proposal.removedCount), color: .red)
             }
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
 
             if !proposal.hasChanges {
-                Text("The AI proposal matches the current memory chart with no changes.")
+                Text(L10n.string("memory.noChanges"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 8)
@@ -322,7 +328,7 @@ struct MemoryEditor: View {
                 }
             }
 
-            DisclosureGroup("Inspect Full Proposed Markdown", isExpanded: $showRawProposed) {
+            DisclosureGroup(L10n.string("memory.inspectProposedMarkdown"), isExpanded: $showRawProposed) {
                 ScrollView {
                     Text(proposal.proposedMarkdown)
                         .font(.monospaced(.caption)())
@@ -336,7 +342,7 @@ struct MemoryEditor: View {
             .font(.caption)
 
             HStack {
-                Button("Discard Proposal") {
+                Button(L10n.string("memory.discardProposal")) {
                     ws.discardMemoryProposal()
                 }
                 .buttonStyle(.bordered)
@@ -348,7 +354,7 @@ struct MemoryEditor: View {
                     // Refresh parsed grid after applying AI proposal (§4.2 / §7).
                     parseAndSelectInitialMode()
                 } label: {
-                    Label("Apply Proposed Update", systemImage: "checkmark.circle.fill")
+                    Label(L10n.string("memory.applyProposal"), systemImage: "checkmark.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -357,10 +363,10 @@ struct MemoryEditor: View {
 
     private func diffRowView(_ entry: MemoryDiffEntry) -> some View {
         let (tag, color): (String, Color) = switch entry.kind {
-        case .added: ("ADDED", .green)
-        case .modified: ("MODIFIED", .orange)
-        case .removed: ("REMOVED", .red)
-        case .unchanged: ("UNCHANGED", .secondary)
+        case .added: (L10n.string("memory.tag.added"), .green)
+        case .modified: (L10n.string("memory.tag.modified"), .orange)
+        case .removed: (L10n.string("memory.tag.removed"), .red)
+        case .unchanged: (L10n.string("memory.tag.unchanged"), .secondary)
         }
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -374,10 +380,10 @@ struct MemoryEditor: View {
                     .font(.caption.weight(.medium))
             }
             if case .modified(let oldLine) = entry.kind {
-                Text("Before: \(oldLine)")
+                Text(L10n.format("memory.diff.before", oldLine))
                     .font(.monospaced(.caption2)())
                     .foregroundStyle(.secondary)
-                Text("After:  \(entry.row.rawLine)")
+                Text(L10n.format("memory.diff.after", entry.row.rawLine))
                     .font(.monospaced(.caption2)())
             } else if case .added = entry.kind {
                 Text(entry.row.rawLine)
@@ -405,16 +411,16 @@ struct MemoryEditor: View {
 
     private var addColumnSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add Column")
+            Text(L10n.string("memory.addColumnSheet.title"))
                 .font(.headline)
-            TextField("Column header (e.g. notes)", text: $newColumnName)
+            TextField(L10n.string("memory.addColumnSheet.placeholder"), text: $newColumnName)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { commitAddColumn() }
             HStack {
                 Spacer()
-                Button("Cancel") { showAddColumnSheet = false }
+                Button(L10n.string("common.cancel")) { showAddColumnSheet = false }
                     .keyboardShortcut(.cancelAction)
-                Button("Add") { commitAddColumn() }
+                Button(L10n.string("common.add")) { commitAddColumn() }
                     .buttonStyle(.borderedProminent)
             }
         }

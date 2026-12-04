@@ -16,69 +16,69 @@ struct SlyWriterApp: App {
         .defaultSize(width: 1280, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Chapter") { workspace.newChapter() }
+                Button(L10n.string("app.newChapter")) { workspace.newChapter() }
                     .keyboardShortcut("n", modifiers: [.command])
                     .disabled(workspace.project == nil)
 
-                Button("Open Folder…") { workspace.requestOpenFolder() }
+                Button(L10n.string("app.openFolder")) { workspace.requestOpenFolder() }
                     .keyboardShortcut("o", modifiers: [.command])
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Save") { _ = workspace.saveActiveDocumentNow() }
+                Button(L10n.string("app.save")) { _ = workspace.saveActiveDocumentNow() }
                     .keyboardShortcut("s", modifiers: [.command])
                     .disabled(workspace.activeDocument == nil)
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { EditorUndoRegistry.shared.undo() }
+                Button(L10n.string("app.undo")) { EditorUndoRegistry.shared.undo() }
                     .keyboardShortcut("z", modifiers: [.command])
-                Button("Redo") { EditorUndoRegistry.shared.redo() }
+                Button(L10n.string("app.redo")) { EditorUndoRegistry.shared.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
-            CommandMenu("Project") {
-                Button("Back to Home") { workspace.closeProject() }
+            CommandMenu(L10n.string("app.menu.project")) {
+                Button(L10n.string("app.backToHome")) { workspace.closeProject() }
                     .keyboardShortcut("h", modifiers: [.command, .shift])
                     .disabled(workspace.project == nil)
 
-                Button("Open Folder…") { workspace.requestOpenFolder() }
+                Button(L10n.string("app.openFolder")) { workspace.requestOpenFolder() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
 
-                Button("Rename Novel…") { workspace.showRenameOpenNovelSheet = true }
+                Button(L10n.string("app.renameNovel")) { workspace.showRenameOpenNovelSheet = true }
                     .disabled(workspace.project == nil)
 
                 if workspace.isCurrentProjectOutsideLibrary {
-                    Button("Import into Library…") { workspace.showImportSheet = true }
+                    Button(L10n.string("app.importIntoLibrary")) { workspace.showImportSheet = true }
                 }
 
                 Divider()
 
-                Button("Memory Chart…") { workspace.showMemorySheet = true }
+                Button(L10n.string("app.memoryChart")) { workspace.showMemorySheet = true }
                     .keyboardShortcut("m", modifiers: [.command])
                     .disabled(workspace.project == nil)
             }
             CommandGroup(after: .toolbar) {
-                Button("Toggle Navigator") {
+                Button(L10n.string("app.toggleNavigator")) {
                     NotificationCenter.default.post(name: .slyToggleNavigator, object: nil)
                 }
                 .keyboardShortcut("1", modifiers: [.command, .option])
 
-                Button("Toggle Cowriter") {
+                Button(L10n.string("app.toggleCowriter")) {
                     NotificationCenter.default.post(name: .slyToggleCowriter, object: nil)
                 }
                 .keyboardShortcut("2", modifiers: [.command, .option])
 
                 Divider()
 
-                Button("Zoom In") {
+                Button(L10n.string("app.zoomIn")) {
                     editorFontSize = min(28, editorFontSize + 1)
                 }
                 .keyboardShortcut("+", modifiers: [.command])
 
-                Button("Zoom Out") {
+                Button(L10n.string("app.zoomOut")) {
                     editorFontSize = max(11, editorFontSize - 1)
                 }
                 .keyboardShortcut("-", modifiers: [.command])
 
-                Button("Actual Size") {
+                Button(L10n.string("app.actualSize")) {
                     editorFontSize = 15
                 }
                 .keyboardShortcut("0", modifiers: [.command])

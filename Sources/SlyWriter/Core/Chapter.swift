@@ -31,13 +31,115 @@ struct ChapterNameParts: Equatable {
     }
 }
 
+enum ChapterNaming {
+    static func filename(number: Int, language: ContentLanguage) -> String {
+        switch language {
+        case .en: return "chapter \(number).md"
+        case .zhHans, .zhHK: return "第\(number)章.md"
+        case .de: return "Kapitel \(number).md"
+        }
+    }
+
+    static func heading(number: Int, language: ContentLanguage) -> String {
+        switch language {
+        case .en: return "# Chapter \(number)"
+        case .zhHans, .zhHK: return "# 第\(number)章"
+        case .de: return "# Kapitel \(number)"
+        }
+    }
+
+    static func sceneSlug(number: Int, language: ContentLanguage) -> String {
+        switch language {
+        case .en: return "chapter \(number)"
+        case .zhHans, .zhHK: return "第\(number)章"
+        case .de: return "Kapitel \(number)"
+        }
+    }
+
+    static func displayPrefix(number: Int, uiLanguage: ResolvedLanguage) -> String {
+        switch uiLanguage {
+        case .en: return "Chapter \(number)"
+        case .zhHans, .zhHK: return "第\(number)章"
+        case .de: return "Kapitel \(number)"
+        }
+    }
+
+    static func inferContentLanguage(
+        from chapters: [Chapter],
+        fallback: ContentLanguage = L10n.launchResolvedLanguage.contentLanguage
+    ) -> ContentLanguage {
+        let zhRegex = try? NSRegularExpression(pattern: #"第[0-9零〇一二两三四五六七八九十百千万]+章"#)
+        let deRegex = try? NSRegularExpression(pattern: #"(?i)\bkapitel\s*\d+"#)
+        let enRegex = try? NSRegularExpression(pattern: #"(?i)\bchapter\s*\d+"#)
+
+        let stems = chapters.map { $0.url.deletingPathExtension().lastPathComponent }
+        if let zhMatch = stems.first(where: { stem in
+            let range = NSRange(stem.startIndex..., in: stem)
+            return zhRegex?.firstMatch(in: stem, range: range) != nil
+        }) {
+            let tradHints = CharacterSet(charactersIn: "裡著門開關書畫夢龍鳳歲時雲體風語後萬")
+            if zhMatch.unicodeScalars.contains(where: { tradHints.contains($0) }) || fallback == .zhHK {
+                return .zhHK
+            }
+            return .zhHans
+        }
+        if stems.contains(where: { stem in
+            let range = NSRange(stem.startIndex..., in: stem)
+            return deRegex?.firstMatch(in: stem, range: range) != nil
+        }) {
+            return .de
+        }
+        if stems.contains(where: { stem in
+            let range = NSRange(stem.startIndex..., in: stem)
+            return enRegex?.firstMatch(in: stem, range: range) != nil
+        }) {
+            return .en
+        }
+        return fallback
+    }
+}
+
+/// Shared localized display helper for chapter rows, editor headers, and Home cards (§9.1).
+struct ChapterDisplay: Equatable {
+    let prefix: String?
+    let name: String
+
+    var label: String {
+        prefix ?? name
+    }
+
+    var singleLine: String {
+        guard let prefix else { return name }
+        return name.isEmpty ? prefix : "\(prefix) · \(name)"
+    }
+
+    init(chapter: Chapter, uiLanguage: ResolvedLanguage = L10n.launchResolvedLanguage) {
+        let stem = chapter.url.deletingPathExtension().lastPathComponent
+        let parts = ChapterIndex.splitName(stem)
+        if let idx = chapter.index, parts.hasNumericPrefix {
+            self.prefix = ChapterNaming.displayPrefix(number: idx, uiLanguage: uiLanguage)
+            var cleaned = parts.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            while let first = cleaned.first, ["-", "–", "—", "·", ":"].contains(first) {
+                cleaned.removeFirst()
+                cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            self.name = cleaned
+        } else {
+            self.prefix = nil
+            self.name = stem
+        }
+    }
+}
+
 enum ChapterIndex {
     struct Parsed { let number: Int?; let display: String }
 
+    private static let leadingDigitsRegexIndex = 4
     private static let regexes: [NSRegularExpression] = [
         #"(?i)chapter\s*(\d+)"#,
         #"第([0-9零〇一二两三四五六七八九十百千万]+)章"#,
         #"(?i)ch\.?\s*(\d+)"#,
+        #"(?i)kapitel\s*(\d+)"#,
         #"^(\d+)(?:[\s\-_.]|$)"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
 
@@ -65,7 +167,7 @@ enum ChapterIndex {
 
             // For the leading-digits regex (`^(\d+)(?:[\s\-_.]|$)`), lock only the digits
             // and keep the delimiter character as the separator.
-            if idx == 3 {
+            if idx == leadingDigitsRegexIndex {
                 let prefix = String(stem[numRange])
                 let matchedDelimiter = String(stem[numRange.upperBound..<fullMatchRange.upperBound])
                 let remainder = String(stem[fullMatchRange.upperBound...])
@@ -149,13 +251,17 @@ enum ChapterIndex {
             }
     }
 
-    static func nextChapterURL(root: URL, chapters: [Chapter]) -> URL {
+    static func nextChapterURL(
+        root: URL,
+        chapters: [Chapter],
+        contentLanguage: ContentLanguage = .en
+    ) -> URL {
         var n = (chapters.compactMap(\.index).max() ?? 0) + 1
         let fm = FileManager.default
-        var candidate = root.appendingPathComponent("chapters/chapter \(n).md")
+        var candidate = root.appendingPathComponent("chapters/\(ChapterNaming.filename(number: n, language: contentLanguage))")
         while fm.fileExists(atPath: candidate.path) {
             n += 1
-            candidate = root.appendingPathComponent("chapters/chapter \(n).md")
+            candidate = root.appendingPathComponent("chapters/\(ChapterNaming.filename(number: n, language: contentLanguage))")
         }
         return candidate
     }

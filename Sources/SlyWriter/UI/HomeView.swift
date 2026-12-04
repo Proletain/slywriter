@@ -6,6 +6,7 @@ struct HomeView: View {
     @EnvironmentObject var ws: WorkspaceStore
     @State private var showNewNovelSheet = false
     @State private var renamingNovel: NovelSummary?
+    @State private var trashingNovel: NovelSummary?
     @State private var importSourceURL: URL?
 
     private let columns = [GridItem(.adaptive(minimum: 240, maximum: 340), spacing: 14)]
@@ -42,13 +43,31 @@ struct HomeView: View {
                     .environmentObject(ws)
             }
         }
+        .alert(
+            L10n.format("home.trash.confirmTitle", trashingNovel?.title ?? ""),
+            isPresented: Binding(
+                get: { trashingNovel != nil },
+                set: { if !$0 { trashingNovel = nil } }
+            ),
+            presenting: trashingNovel
+        ) { target in
+            Button(L10n.string("common.cancel"), role: .cancel) {
+                trashingNovel = nil
+            }
+            Button(L10n.string("home.trash.confirmAction"), role: .destructive) {
+                trashingNovel = nil
+                Task { await ws.trashNovel(target) }
+            }
+        } message: { target in
+            Text(L10n.format("home.trash.confirmMessage", target.url.path))
+        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("slywriter")
                 .font(.largeTitle.bold())
-            Text("Cowriting with AI")
+            Text(L10n.string("home.tagline"))
                 .font(.title3)
                 .foregroundStyle(.secondary)
         }
@@ -59,47 +78,47 @@ struct HomeView: View {
             Button {
                 showNewNovelSheet = true
             } label: {
-                Label("New Novel…", systemImage: "plus.rectangle.on.folder")
+                Label(L10n.string("home.newNovel"), systemImage: "plus.rectangle.on.folder")
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .help("Create a new novel folder inside \(ws.libraryRoot.path)")
+            .help(L10n.format("home.newNovel.help", ws.libraryRoot.path))
 
             Button {
                 ws.requestOpenFolder()
             } label: {
-                Label("Open Folder…", systemImage: "folder")
+                Label(L10n.string("home.openFolder"), systemImage: "folder")
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .help("Open an existing novel folder read-only (⌘O)")
+            .help(L10n.string("home.openFolder.help"))
 
             Button {
                 chooseFolderToImport()
             } label: {
-                Label("Import into Library…", systemImage: "square.and.arrow.down")
+                Label(L10n.string("home.importIntoLibrary"), systemImage: "square.and.arrow.down")
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .help("Copy or move an existing novel folder into \(ws.libraryRoot.lastPathComponent)")
+            .help(L10n.format("home.importIntoLibrary.help", ws.libraryRoot.lastPathComponent))
 
             Spacer()
 
             Button {
                 ws.refreshLibrary()
             } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
+                Label(L10n.string("common.refresh"), systemImage: "arrow.clockwise")
                     .labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
-            .help("Rescan the library folder")
+            .help(L10n.string("home.refresh.help"))
         }
     }
 
     private var novelSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Your Novels")
+                Text(L10n.string("home.yourNovels"))
                     .font(.headline)
                 Spacer()
                 Text(abbreviated(ws.libraryRoot))
@@ -109,7 +128,7 @@ struct HomeView: View {
                     .truncationMode(.middle)
                     .help(ws.libraryRoot.path)
                 SettingsLink {
-                    Text("Change…").font(.caption)
+                    Text(L10n.string("home.change")).font(.caption)
                 }
                 .buttonStyle(.link)
             }
@@ -119,17 +138,17 @@ struct HomeView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
-                        Text("Couldn't read library folder")
+                        Text(L10n.string("home.libraryError.title"))
                             .font(.callout.weight(.semibold))
                     }
                     Text(libError)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack(spacing: 10) {
-                        Button("Retry") { ws.refreshLibrary() }
+                        Button(L10n.string("common.retry")) { ws.refreshLibrary() }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                        SettingsLink { Text("Change Library Folder…") }
+                        SettingsLink { Text(L10n.string("home.libraryError.changeFolder")) }
                             .controlSize(.small)
                     }
                 }
@@ -139,9 +158,9 @@ struct HomeView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.red.opacity(0.3), lineWidth: 1))
             } else if ws.novels.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("No novels found in this library yet.")
+                    Text(L10n.string("home.empty.title"))
                         .font(.callout.weight(.medium))
-                    Text("Every sub-folder in `\(abbreviated(ws.libraryRoot))` with `chapters/` or `project.json` appears here. Click New Novel… to create one, or Import into Library… if you already have a novel folder elsewhere.")
+                    Text(L10n.format("home.empty.detail", abbreviated(ws.libraryRoot)))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -155,7 +174,8 @@ struct HomeView: View {
                         NovelCard(
                             novel: novel,
                             open: { Task { await ws.open(novel.url) } },
-                            rename: { renamingNovel = novel }
+                            rename: { renamingNovel = novel },
+                            moveToTrash: { trashingNovel = novel }
                         )
                     }
                 }
@@ -165,10 +185,10 @@ struct HomeView: View {
 
     private var howItWorks: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("How it works").font(.headline)
-            step("1", "Write in plain files", "Each novel is a folder in SlywriterNovels/; chapters live in chapters/ and autosave as you type.")
-            step("2", "Use Continue, Suggest, or Chat", "When your thoughts stall, let AI continue the next paragraph, suggest improvements to the selected text, or discuss plot and lore in Chat.")
-            step("3", "You decide where text goes", "AI output never alters your manuscript until you decide.")
+            Text(L10n.string("home.howItWorks.title")).font(.headline)
+            step("1", L10n.string("home.howItWorks.step1.title"), L10n.string("home.howItWorks.step1.detail"))
+            step("2", L10n.string("home.howItWorks.step2.title"), L10n.string("home.howItWorks.step2.detail"))
+            step("3", L10n.string("home.howItWorks.step3.title"), L10n.string("home.howItWorks.step3.detail"))
         }
     }
 
@@ -191,11 +211,11 @@ struct HomeView: View {
             Image(systemName: ws.hasAPIKey ? "checkmark.seal.fill" : "key.fill")
                 .foregroundStyle(ws.hasAPIKey ? .green : .orange)
             Text(ws.hasAPIKey
-                 ? "\(ProviderProfile.find(ws.ai.providerID).label) key is saved in Keychain."
-                 : "Add your API key once in Settings before using the Cowriter.")
+                 ? L10n.format("home.apiKey.saved", ProviderProfile.find(ws.ai.providerID).label)
+                 : L10n.string("home.apiKey.missing"))
                 .font(.callout)
             Spacer()
-            SettingsLink { Text("Settings (⌘,)") }
+            SettingsLink { Text(L10n.string("home.settingsShortcut")) }
                 .buttonStyle(.bordered)
         }
         .padding(12)
@@ -204,9 +224,9 @@ struct HomeView: View {
 
     private func chooseFolderToImport() {
         Task {
-            guard let url = await FolderPicker.chooseDirectory(prompt: "Select Novel Folder", canCreateDirectories: false) else { return }
+            guard let url = await FolderPicker.chooseDirectory(prompt: L10n.string("home.importPicker.prompt"), canCreateDirectories: false) else { return }
             guard NovelLibrary.isNovelFolder(url) else {
-                ws.presentError("Not a Novel Folder", "\"\(url.lastPathComponent)\" does not contain a chapters/ folder or project.json.")
+                ws.presentError(L10n.string("home.importPicker.notNovelTitle"), L10n.format("home.importPicker.notNovelMessage", url.lastPathComponent))
                 return
             }
             importSourceURL = url
@@ -222,7 +242,26 @@ private struct NovelCard: View {
     let novel: NovelSummary
     let open: () -> Void
     let rename: () -> Void
+    let moveToTrash: () -> Void
     @State private var hovering = false
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        f.locale = L10n.launchResolvedLanguage.locale
+        return f
+    }()
+
+    /// Coarse recency: never shows seconds, refreshes at most once a minute.
+    private func recencyText(at now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(novel.recency))
+        if seconds < 60 { return L10n.string("home.recency.justNow") }
+        if seconds < 3_600 { return L10n.format("home.recency.minAgo", Int(seconds / 60)) }
+        if seconds < 86_400 { return L10n.format("home.recency.hoursAgo", Int(seconds / 3_600)) }
+        if seconds < 172_800 { return L10n.string("home.recency.yesterday") }
+        return Self.dateFormatter.string(from: novel.recency)
+    }
 
     var body: some View {
         Button(action: open) {
@@ -236,17 +275,20 @@ private struct NovelCard: View {
                     Spacer()
                 }
                 if let err = novel.readError {
-                    Label("Couldn't read chapters: \(err)", systemImage: "exclamationmark.triangle.fill")
+                    Label(L10n.format("home.card.readError", err), systemImage: "exclamationmark.triangle.fill")
                         .font(.caption2)
                         .foregroundStyle(.red)
                         .lineLimit(2)
                 } else {
                     let count = novel.chapterCount ?? 0
                     HStack(spacing: 6) {
-                        Text("\(count) chapter\(count == 1 ? "" : "s")")
+                        Text(count == 1
+                            ? L10n.format("home.card.chapterSingular", count)
+                            : L10n.format("home.card.chapterPlural", count))
                         Text("·")
-                        Text(novel.recency, style: .relative)
-                        Text("ago")
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            Text(recencyText(at: context.date))
+                        }
                     }
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -267,11 +309,15 @@ private struct NovelCard: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Open") { open() }
-            Button("Rename Novel…") { rename() }
+            Button(L10n.string("home.card.open")) { open() }
+            Button(L10n.string("home.card.rename")) { rename() }
             Divider()
-            Button("Reveal in Finder") {
+            Button(L10n.string("common.revealInFinder")) {
                 NSWorkspace.shared.activateFileViewerSelecting([novel.url])
+            }
+            Divider()
+            Button(L10n.string("home.card.moveToTrash"), role: .destructive) {
+                moveToTrash()
             }
         }
         .help(novel.url.path)

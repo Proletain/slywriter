@@ -61,7 +61,7 @@ struct ChatTabView: View {
                 Button {
                     ws.startNewChat()
                 } label: {
-                    Label("New Chat", systemImage: "plus.bubble")
+                    Label(L10n.string("chat.newChat"), systemImage: "plus.bubble")
                 }
 
                 if let active = ws.activeChatSession {
@@ -69,14 +69,14 @@ struct ChatTabView: View {
                         renameText = active.title
                         showRenameSheet = true
                     } label: {
-                        Label("Rename Chat…", systemImage: "pencil")
+                        Label(L10n.string("chat.renameChat"), systemImage: "pencil")
                     }
 
                     if ws.chatSessions.contains(where: { $0.id == active.id }) {
                         Button(role: .destructive) {
                             ws.deleteChatSession(id: active.id)
                         } label: {
-                            Label("Delete Chat", systemImage: "trash")
+                            Label(L10n.string("chat.deleteChat"), systemImage: "trash")
                         }
                     }
                 }
@@ -96,13 +96,13 @@ struct ChatTabView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.caption)
-                    Text(ws.activeChatSession?.title ?? "New Chat")
+                    Text(ws.activeChatSession?.title ?? L10n.string("chat.newChat"))
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                 }
             }
             .menuStyle(.borderlessButton)
-            .help("Switch, rename, or delete saved chats")
+            .help(L10n.string("chat.history.help"))
 
             Spacer()
 
@@ -113,7 +113,7 @@ struct ChatTabView: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("Start a new chat session")
+            .help(L10n.string("chat.newSession.help"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -249,7 +249,7 @@ struct ChatTabView: View {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.down")
                     .font(.caption2.weight(.bold))
-                Text("Jump to latest")
+                Text(L10n.string("chat.jumpToLatest"))
                     .font(.caption.weight(.medium))
             }
             .padding(.horizontal, 12)
@@ -259,14 +259,14 @@ struct ChatTabView: View {
             .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Jump to latest")
+        .accessibilityLabel(L10n.string("chat.jumpToLatest"))
     }
 
     private var emptyChatCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Cowriter Chat")
+            Text(L10n.string("chat.empty.title"))
                 .font(.subheadline.weight(.semibold))
-            Text("Brainstorm plot beats, test dialogue, or ask questions about your world. Prompts, worldbook entries, memory chart, style, and steering are always included in full; the slider below controls how much prose before your cursor is sent.")
+            Text(L10n.string("chat.empty.detail"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineSpacing(2)
@@ -284,7 +284,7 @@ struct ChatTabView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if showCowriterLabel {
-                Text("Cowriter")
+                Text(L10n.string("chat.cowriterLabel"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 4)
@@ -293,10 +293,10 @@ struct ChatTabView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Thinking…")
+                    Text(L10n.string("chat.thinking"))
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
-                    Button("Cancel") {
+                    Button(L10n.string("common.cancel")) {
                         ws.cancelAI()
                     }
                     .font(.caption)
@@ -345,14 +345,14 @@ struct ChatTabView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Dismiss error")
+                    .help(L10n.string("chat.dismissError.help"))
                 }
 
                 HStack(spacing: 8) {
                     Button {
                         ws.retryLastChat()
                     } label: {
-                        Label("Retry", systemImage: "arrow.clockwise")
+                        Label(L10n.string("common.retry"), systemImage: "arrow.clockwise")
                             .font(.caption.weight(.medium))
                     }
                     .buttonStyle(.bordered)
@@ -383,11 +383,15 @@ struct ChatTabView: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text(ws.activeDocument?.isChapter == false ? "\(ws.activeTargetArea?.title ?? "File") excerpt" : "Manuscript excerpt")
+                Text(ws.activeDocument?.isChapter == false
+                     ? L10n.format("chat.fileExcerpt", ws.activeTargetArea?.title ?? L10n.string("chat.fileFallback"))
+                     : L10n.string("chat.manuscriptExcerpt"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
 
-                Text(ws.chatContextLimit == 0 ? "Off" : "≤ \(ws.chatContextLimit.formatted()) ch")
+                Text(ws.chatContextLimit == 0
+                     ? L10n.string("chat.excerptOff")
+                     : L10n.format("chat.excerptLimit", ws.chatContextLimit.formatted()))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.tertiary)
 
@@ -408,14 +412,14 @@ struct ChatTabView: View {
                 step: 500
             )
             .frame(maxWidth: .infinity)
-            .help("Caps only the active file excerpt sent with Chat. Prompts, memory chart, worldbook, style, and steering are always included in full.")
+            .help(L10n.string("chat.excerptSlider.help"))
 
             if let estimate, estimate.isOverWindow {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption2)
                         .foregroundStyle(.orange)
-                    Text("Over model window (\(estimate.badgeText)) — lower excerpt slider or trim Steering.")
+                    Text(L10n.format("chat.overWindow", estimate.badgeText))
                         .font(.caption2)
                         .foregroundStyle(.orange)
                         .lineLimit(2)
@@ -460,7 +464,7 @@ struct ChatTabView: View {
                     .frame(height: targetTextHeight)
 
                     if inputMessage.isEmpty {
-                        Text("Message cowriter… (⌘↩ to send)")
+                        Text(L10n.string("chat.composer.placeholder"))
                             .font(.system(size: 13.5))
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 7)
@@ -484,8 +488,8 @@ struct ChatTabView: View {
                                 .foregroundStyle(.red)
                         }
                         .buttonStyle(.borderless)
-                        .help("Stop generating")
-                        .accessibilityLabel("Stop")
+                        .help(L10n.string("chat.stop.help"))
+                        .accessibilityLabel(L10n.string("chat.stop.accessibility"))
                     } else {
                         Button {
                             send()
@@ -497,8 +501,8 @@ struct ChatTabView: View {
                         .foregroundStyle(canSend ? Color.accentColor : .secondary)
                         .disabled(!canSend)
                         .keyboardShortcut(.return, modifiers: .command)
-                        .help("Send message (⌘↩)")
-                        .accessibilityLabel("Send")
+                        .help(L10n.string("chat.send.help"))
+                        .accessibilityLabel(L10n.string("chat.send"))
                     }
                 }
                 .padding(.horizontal, 6)
@@ -549,7 +553,7 @@ struct ChatTabView: View {
         case .copy:
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
-            ws.showFeedback("Copied reply")
+            ws.showFeedback(L10n.string("chat.copiedReply"))
         case .insertAtCursor:
             ws.insertContinueProse(text)
         case .notes:
@@ -563,16 +567,16 @@ struct ChatTabView: View {
 
     private var renameSessionSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Rename Chat Session")
+            Text(L10n.string("chat.renameSheet.title"))
                 .font(.headline)
-            TextField("Chat title", text: $renameText)
+            TextField(L10n.string("chat.renameSheet.placeholder"), text: $renameText)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { commitRename() }
             HStack {
                 Spacer()
-                Button("Cancel") { showRenameSheet = false }
+                Button(L10n.string("common.cancel")) { showRenameSheet = false }
                     .keyboardShortcut(.cancelAction)
-                Button("Save") { commitRename() }
+                Button(L10n.string("app.save")) { commitRename() }
                     .buttonStyle(.borderedProminent)
                     .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -648,7 +652,7 @@ struct ChatBubbleRow: View {
 
         return VStack(alignment: .leading, spacing: 3) {
             if showCowriterLabel {
-                Text("Cowriter")
+                Text(L10n.string("chat.cowriterLabel"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 4)
@@ -657,7 +661,7 @@ struct ChatBubbleRow: View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
                     if let thinking = turn.thinking, !thinking.isEmpty {
-                        DisclosureGroup("Model Thinking", isExpanded: $showThinking) {
+                        DisclosureGroup(L10n.string("cowriter.modelThinking"), isExpanded: $showThinking) {
                             Text(thinking)
                                 .font(.caption)
                                 .lineSpacing(2.5)
@@ -707,7 +711,7 @@ struct ChatBubbleRow: View {
     private var hoverActionToolbar: some View {
         HStack(spacing: 8) {
             if scope.isSelection {
-                Text("Selection")
+                Text(L10n.string("chat.selectionBadge"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 5)
@@ -715,10 +719,10 @@ struct ChatBubbleRow: View {
                     .background(Capsule().fill(Color.accentColor.opacity(0.14)))
             }
 
-            actionButton("Copy", icon: "doc.on.doc", dest: .copy, help: "Copy (\(scope.chipLabel))")
-            actionButton("Insert", icon: "text.insert", dest: .insertAtCursor, help: "Insert at Cursor (\(scope.chipLabel))")
-            actionButton("→ Notes", icon: nil, dest: .notes, help: "Save to Notes (\(scope.chipLabel))")
-            actionButton("→ Inspiration", icon: nil, dest: .inspiration, help: "Save to Inspiration (\(scope.chipLabel))")
+            actionButton(L10n.string("common.copy"), icon: "doc.on.doc", dest: .copy, help: L10n.format("chat.action.copy.help", scope.chipLabel))
+            actionButton(L10n.string("cowriter.action.insert"), icon: "text.insert", dest: .insertAtCursor, help: L10n.format("chat.action.insert.help", scope.chipLabel))
+            actionButton(L10n.string("cowriter.action.toNotes"), icon: nil, dest: .notes, help: L10n.format("chat.action.notes.help", scope.chipLabel))
+            actionButton(L10n.string("cowriter.action.toInspiration"), icon: nil, dest: .inspiration, help: L10n.format("chat.action.inspiration.help", scope.chipLabel))
         }
         .padding(.leading, 4)
         .frame(height: 18, alignment: .leading)
@@ -746,10 +750,10 @@ struct ChatBubbleRow: View {
 
     @ViewBuilder
     private var contextMenuButtons: some View {
-        Button("Copy") { trigger(.copy) }
-        Button("Insert at Cursor") { trigger(.insertAtCursor) }
-        Button("→ Notes") { trigger(.notes) }
-        Button("→ Inspiration") { trigger(.inspiration) }
+        Button(L10n.string("common.copy")) { trigger(.copy) }
+        Button(L10n.string("cowriter.action.insertAtCursor")) { trigger(.insertAtCursor) }
+        Button(L10n.string("cowriter.action.toNotes")) { trigger(.notes) }
+        Button(L10n.string("cowriter.action.toInspiration")) { trigger(.inspiration) }
     }
 
     private func trigger(_ dest: DraftDestination) {

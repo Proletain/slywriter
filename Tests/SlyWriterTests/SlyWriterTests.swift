@@ -1806,4 +1806,167 @@ final class SlyWriterTests: XCTestCase {
         XCTAssertFalse(ws.ai.hasTaskOverride(for: .chat))
         XCTAssertEqual(ws.ai.providerID(for: .continueProse), "deepseek")
     }
+
+    func testAppLanguageResolutionAndMapping() {
+        XCTAssertEqual(AppLanguage.resolve(override: .system, preferredLanguages: ["zh-HK"]), .zhHK)
+        XCTAssertEqual(AppLanguage.resolve(override: .system, preferredLanguages: ["zh-Hant-TW"]), .zhHK)
+        XCTAssertEqual(AppLanguage.resolve(override: .system, preferredLanguages: ["zh-MO"]), .zhHK)
+        XCTAssertEqual(AppLanguage.resolve(override: .system, preferredLanguages: ["zh-Hans-CN"]), .zhHans)
+        XCTAssertEqual(AppLanguage.resolve(override: .system, preferredLanguages: ["zh-SG"]), .zhHans)
+        XCTAssertEqual(AppLanguage.resolve(override: .system, preferredLanguages: ["de-DE"]), .de)
+        XCTAssertEqual(AppLanguage.resolve(override: .system, preferredLanguages: ["fr-FR"]), .en)
+        XCTAssertEqual(AppLanguage.resolve(override: .de, preferredLanguages: ["zh-Hans"]), .de)
+        XCTAssertEqual(AppLanguage.resolve(override: .zhHK, preferredLanguages: ["en-US"]), .zhHK)
+    }
+
+    func testLocalizationKeyParityAcrossAllFourBundles() throws {
+        var tables: [ResolvedLanguage: [String: String]] = [:]
+        for lang in ResolvedLanguage.allCases {
+            let bundle = L10n.bundle(for: lang)
+            let url = try XCTUnwrap(bundle.url(forResource: "Localizable", withExtension: "strings"))
+            let dict = try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: String])
+            tables[lang] = dict
+        }
+
+        let enKeys = Set(try XCTUnwrap(tables[.en]).keys)
+        XCTAssertFalse(enKeys.isEmpty)
+        for lang in ResolvedLanguage.allCases where lang != .en {
+            let keys = Set(try XCTUnwrap(tables[lang]).keys)
+            XCTAssertEqual(keys, enKeys, "Key mismatch in \(lang.rawValue).lproj")
+        }
+
+        // Verify no unindexed %@ or %d format specifiers exist in any translation
+        for (lang, dict) in tables {
+            for (key, value) in dict {
+                XCTAssertFalse(value.contains("%@"), "Use positional %1$@ in \(lang.rawValue) key \(key)")
+                XCTAssertFalse(value.contains("%d"), "Use positional %1$d in \(lang.rawValue) key \(key)")
+            }
+        }
+    }
+
+    func testChapterNamingDisplayInferenceAndKapitelSorting() throws {
+        XCTAssertEqual(ChapterNaming.filename(number: 3, language: .en), "chapter 3.md")
+        XCTAssertEqual(ChapterNaming.filename(number: 3, language: .zhHans), "第3章.md")
+        XCTAssertEqual(ChapterNaming.filename(number: 3, language: .zhHK), "第3章.md")
+        XCTAssertEqual(ChapterNaming.filename(number: 3, language: .de), "Kapitel 3.md")
+        XCTAssertEqual(ChapterNaming.heading(number: 3, language: .de), "# Kapitel 3")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chap-lang-\(UUID().uuidString)")
+        let chaptersDir = dir.appendingPathComponent("chapters", isDirectory: true)
+        try FileManager.default.createDirectory(at: chaptersDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try "# K10".write(to: chaptersDir.appendingPathComponent("Kapitel 10.md"), atomically: true, encoding: .utf8)
+        try "# K2".write(to: chaptersDir.appendingPathComponent("Kapitel 2 - Regen.md"), atomically: true, encoding: .utf8)
+        try "# Prolog".write(to: chaptersDir.appendingPathComponent("Prolog.md"), atomically: true, encoding: .utf8)
+
+        let listed = try ChapterIndex.list(in: dir)
+        XCTAssertEqual(listed.map(\.index), [2, 10, nil])
+        XCTAssertEqual(ChapterNaming.inferContentLanguage(from: listed, fallback: .en), .de)
+
+        let chZh = Chapter(url: chaptersDir.appendingPathComponent("第1章 晨雾.md"))
+        XCTAssertEqual(ChapterDisplay(chapter: chZh, uiLanguage: .zhHans).singleLine, "第1章 · 晨雾")
+        XCTAssertEqual(ChapterDisplay(chapter: chZh, uiLanguage: .en).singleLine, "Chapter 1 · 晨雾")
+        XCTAssertEqual(ChapterDisplay(chapter: chZh, uiLanguage: .de).singleLine, "Kapitel 1 · 晨雾")
+
+        let unnumbered = Chapter(url: chaptersDir.appendingPathComponent("序章.md"))
+        XCTAssertEqual(ChapterDisplay(chapter: unnumbered, uiLanguage: .en).singleLine, "序章")
+    }
+
+    @MainActor
+    func testDismissibleHintsPersistenceAndHomeTrash() async throws {
+        let libDir = FileManager.default.temporaryDirectory.appendingPathComponent("trash-lib-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: libDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: libDir) }
+
+        let ws = WorkspaceStore()
+        ws.libraryRoot = libDir
+        ws.restoreDismissedHints()
+        XCTAssertFalse(ws.isHintDismissed("auxiliary.notes"))
+        ws.dismissHint("auxiliary.notes")
+        XCTAssertTrue(ws.isHintDismissed("auxiliary.notes"))
+        ws.restoreDismissedHints()
+        XCTAssertFalse(ws.isHintDismissed("auxiliary.notes"))
+
+        // Create German novel, open it, then move to Trash
+        await ws.createNewNovel(title: "Hafenregen", seedSample: false, contentLanguage: .de)
+        let projectRoot = try XCTUnwrap(ws.project?.root)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: projectRoot.appendingPathComponent("chapters/Kapitel 1.md").path))
+
+        var recycledURLs: [URL] = []
+        ws.recycleOverride = { url in
+            recycledURLs.append(url)
+            try FileManager.default.removeItem(at: url)
+        }
+        let summary = try XCTUnwrap(ws.novels.first(where: { $0.url.standardizedFileURL == projectRoot.standardizedFileURL }))
+        await ws.trashNovel(summary)
+
+        XCTAssertEqual(recycledURLs, [projectRoot.standardizedFileURL])
+        XCTAssertNil(ws.project)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: projectRoot.path))
+        XCTAssertFalse(ws.novels.contains(where: { $0.url.standardizedFileURL == projectRoot.standardizedFileURL }))
+    }
+
+    func testNoHardcodedEnglishUILiteralsOrUnusedLocalizationKeys() throws {
+        let testFileURL = URL(fileURLWithPath: #filePath)
+        let repoRoot = testFileURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let sourcesRoot = repoRoot.appendingPathComponent("Sources/SlyWriter", isDirectory: true)
+
+        let enBundle = L10n.bundle(for: .en)
+        let enURL = try XCTUnwrap(enBundle.url(forResource: "Localizable", withExtension: "strings"))
+        let enDict = try XCTUnwrap(NSDictionary(contentsOf: enURL) as? [String: String])
+
+        let fm = FileManager.default
+        let enumerator = try XCTUnwrap(fm.enumerator(at: sourcesRoot, includingPropertiesForKeys: nil))
+        var swiftFiles: [URL] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            swiftFiles.append(url)
+        }
+
+        let uiLiteralRegex = try NSRegularExpression(
+            pattern: #"(?:Text|Button|Label|\.help|\.accessibilityLabel)\(\s*"([^"\n]*[A-Za-z][^"\n]*)"#
+        )
+        let allowedLiterals: Set<String> = ["slywriter"]
+        let l10nCallRegex = try NSRegularExpression(
+            pattern: #"L10n\.(?:string|format)\(\s*(?:language:\s*[^,]+,\s*)?"([^"]+)""#
+        )
+
+        var usedKeys: Set<String> = []
+        var unlocalizedHits: [String] = []
+
+        for fileURL in swiftFiles {
+            let content = try String(contentsOf: fileURL, encoding: .utf8)
+            let range = NSRange(content.startIndex..., in: content)
+
+            for match in l10nCallRegex.matches(in: content, range: range) {
+                if let keyRange = Range(match.range(at: 1), in: content) {
+                    usedKeys.insert(String(content[keyRange]))
+                }
+            }
+
+            let relPath = fileURL.path.replacingOccurrences(of: sourcesRoot.path + "/", with: "")
+            if relPath.hasPrefix("UI/") || relPath.hasPrefix("App/") {
+                for match in uiLiteralRegex.matches(in: content, range: range) {
+                    if let litRange = Range(match.range(at: 1), in: content) {
+                        let literal = String(content[litRange])
+                        let stripped = literal.replacingOccurrences(of: #"\\\([^)]*\)"#, with: "", options: .regularExpression)
+                        if stripped.range(of: "[A-Za-z]", options: .regularExpression) != nil && !allowedLiterals.contains(literal) {
+                            unlocalizedHits.append("\(relPath): \"\(literal)\"")
+                        }
+                    }
+                }
+            }
+        }
+
+        XCTAssertTrue(unlocalizedHits.isEmpty, "Found hardcoded English UI literals: \(unlocalizedHits.joined(separator: ", "))")
+
+        let definedKeys = Set(enDict.keys)
+        let missingKeys = usedKeys.subtracting(definedKeys).sorted()
+        let unusedKeys = definedKeys.subtracting(usedKeys).sorted()
+        XCTAssertTrue(missingKeys.isEmpty, "Keys used in Swift but missing in en.lproj: \(missingKeys)")
+        XCTAssertTrue(unusedKeys.isEmpty, "Unused keys in Localizable.strings: \(unusedKeys)")
+    }
 }

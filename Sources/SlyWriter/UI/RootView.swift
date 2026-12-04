@@ -84,16 +84,16 @@ struct RootView: View {
                     Button {
                         ws.closeProject()
                     } label: {
-                        Label("Home", systemImage: "house")
+                        Label(L10n.string("root.home"), systemImage: "house")
                     }
-                    .help("Back to your novels (⇧⌘H)")
+                    .help(L10n.string("root.home.help"))
 
                     Button {
                         toggleNavigator()
                     } label: {
-                        Label("Toggle Navigator", systemImage: "sidebar.left")
+                        Label(L10n.string("app.toggleNavigator"), systemImage: "sidebar.left")
                     }
-                    .help("Show or hide project navigator (⌥⌘1)")
+                    .help(L10n.string("root.toggleNavigator.help"))
                 }
             }
 
@@ -102,23 +102,23 @@ struct RootView: View {
                     Button {
                         ws.showMemorySheet = true
                     } label: {
-                        Label("Memory Chart", systemImage: "tablecells")
+                        Label(L10n.string("root.memoryChart"), systemImage: "tablecells")
                     }
-                    .help("Open story memory chart & diff review (⌘M)")
+                    .help(L10n.string("root.memoryChart.help"))
                 }
 
                 SettingsLink {
-                    Label("Settings", systemImage: "gearshape")
+                    Label(L10n.string("root.settings"), systemImage: "gearshape")
                 }
-                .help("AI provider & Keychain settings (⌘,)")
+                .help(L10n.string("root.settings.help"))
 
                 if ws.project != nil {
                     Button {
                         toggleCowriter()
                     } label: {
-                        Label("Toggle Cowriter", systemImage: "sidebar.right")
+                        Label(L10n.string("app.toggleCowriter"), systemImage: "sidebar.right")
                     }
-                    .help("Show or hide Cowriter studio (⌥⌘2)")
+                    .help(L10n.string("root.toggleCowriter.help"))
                 }
             }
         }
@@ -142,17 +142,17 @@ struct RootView: View {
             Alert(
                 title: Text(alert.title),
                 message: Text(alert.message),
-                dismissButton: .default(Text("OK"))
+                dismissButton: .default(Text(L10n.string("common.ok")))
             )
         }
         .alert(item: $ws.pendingOverWindow) { req in
             Alert(
-                title: Text("Prompt May Exceed Model Context Window"),
+                title: Text(L10n.string("root.overWindow.title")),
                 message: Text(req.estimate.warningDetail),
-                primaryButton: .default(Text("Send Anyway")) {
+                primaryButton: .default(Text(L10n.string("root.overWindow.sendAnyway"))) {
                     ws.confirmOverWindowSend()
                 },
-                secondaryButton: .cancel(Text("Cancel — Trim Context")) {
+                secondaryButton: .cancel(Text(L10n.string("root.overWindow.cancel"))) {
                     ws.cancelOverWindowSend()
                 }
             )
@@ -163,9 +163,11 @@ struct RootView: View {
         .alert(item: $ws.pendingSwitch) { req in
             let isClosingWindow = req.target == .closeWindow
             return Alert(
-                title: Text("Unsaved Changes Could Not Be Saved"),
-                message: Text("\(req.errorMessage)\n\nRetry saving before \(isClosingWindow ? "closing" : "switching"), or discard your unsaved edits."),
-                primaryButton: .default(Text("Retry Save")) {
+                title: Text(L10n.string("root.unsavedSwitch.title")),
+                message: Text(isClosingWindow
+                              ? L10n.format("root.unsavedSwitch.closingMessage", req.errorMessage)
+                              : L10n.format("root.unsavedSwitch.switchingMessage", req.errorMessage)),
+                primaryButton: .default(Text(L10n.string("editor.retrySave"))) {
                     if ws.flushAllPendingSaves() {
                         ws.cancelPendingSwitch()
                         switch req.target {
@@ -312,7 +314,7 @@ private struct PaneResizeHandle: View {
         .onTapGesture(count: 2) {
             onWidthChange(min(maxWidth, max(minWidth, idealWidth)))
         }
-        .help("Drag to resize · Double-click to reset")
+        .help(L10n.string("root.divider.help"))
     }
 }
 

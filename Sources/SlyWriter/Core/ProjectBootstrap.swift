@@ -12,7 +12,7 @@ enum ProjectBootstrap {
         "worldbook", "prompts", "scene", "style", "chat"
     ]
 
-    static func ensureLayout(at root: URL) throws {
+    static func ensureLayout(at root: URL, contentLanguage: ContentLanguage? = nil) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for d in dirs {
             try FileManager.default.createDirectory(
@@ -22,8 +22,18 @@ enum ProjectBootstrap {
         }
         let json = root.appendingPathComponent("project.json")
         if !FileManager.default.fileExists(atPath: json.path) {
-            // Marker file only (§2.2 / §2.3); folder name is the sole title.
-            try "{\n  \"version\": 1\n}\n".write(to: json, atomically: true, encoding: .utf8)
+            if let contentLanguage {
+                try NovelProject.saveContentLanguage(contentLanguage, at: root)
+            } else {
+                // Marker file only (§2.2 / §2.3); folder name is the sole title.
+                try "{\n  \"version\": 1\n}\n".write(to: json, atomically: true, encoding: .utf8)
+            }
+        } else if let contentLanguage {
+            var meta = NovelProject.readMetadata(at: root) ?? ProjectMetadata()
+            if meta.contentLanguage == nil {
+                meta.contentLanguage = contentLanguage
+                try NovelProject.saveContentLanguage(contentLanguage, at: root)
+            }
         }
         for (rel, text) in DefaultFiles.all where !exists(root, rel) {
             let url = root.appendingPathComponent(rel)
@@ -33,13 +43,15 @@ enum ProjectBootstrap {
     }
 
     /// Full starter tree (chapters, worldbook, scene, style) — same depth as Templates/SampleNovel.
-    static func seedFullNovel(at root: URL) throws {
-        try ensureLayout(at: root)
+    static func seedFullNovel(at root: URL, contentLanguage: ContentLanguage = .en) throws {
+        try ensureLayout(at: root, contentLanguage: contentLanguage)
 
-        let ch1 = root.appendingPathComponent("chapters/chapter 1.md")
+        let ch1Filename = ChapterNaming.filename(number: 1, language: contentLanguage)
+        let ch1Heading = ChapterNaming.heading(number: 1, language: contentLanguage)
+        let ch1 = root.appendingPathComponent("chapters/\(ch1Filename)")
         if !FileManager.default.fileExists(atPath: ch1.path) {
             try """
-            # Chapter 1
+            \(ch1Heading)
 
             The rain had not stopped for three days.
 
@@ -47,16 +59,19 @@ enum ProjectBootstrap {
             """.write(to: ch1, atomically: true, encoding: .utf8)
         }
 
-        let chZh = root.appendingPathComponent("chapters/第一章.md")
-        if !FileManager.default.fileExists(atPath: chZh.path) {
-            try """
-            # 第一章
+        if contentLanguage == .en {
+            let chZh = root.appendingPathComponent("chapters/第一章.md")
+            if !FileManager.default.fileExists(atPath: chZh.path) {
+                try """
+                # 第一章
 
-            （示例：「第N章」文件名会参与排序。）
-            """.write(to: chZh, atomically: true, encoding: .utf8)
+                （示例：「第N章」文件名会参与排序。）
+                """.write(to: chZh, atomically: true, encoding: .utf8)
+            }
         }
 
-        let scene1 = root.appendingPathComponent("scene/chapter 1.scene.md")
+        let sceneSlug = ChapterNaming.sceneSlug(number: 1, language: contentLanguage)
+        let scene1 = root.appendingPathComponent("scene/\(sceneSlug).scene.md")
         if !FileManager.default.fileExists(atPath: scene1.path) {
             try """
             ---
@@ -105,8 +120,8 @@ enum ProjectBootstrap {
         }
     }
 
-    static func createSampleNovel(at root: URL) throws {
-        try seedFullNovel(at: root)
+    static func createSampleNovel(at root: URL, contentLanguage: ContentLanguage = .en) throws {
+        try seedFullNovel(at: root, contentLanguage: contentLanguage)
     }
 
     private static func exists(_ root: URL, _ rel: String) -> Bool {

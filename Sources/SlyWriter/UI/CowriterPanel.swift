@@ -147,7 +147,7 @@ struct CowriterPanel: View {
     @ViewBuilder
     private var targetContextCard: some View {
         let sameDoc = session.capturedDocumentURL == nil || session.capturedDocumentURL == ws.activeDocument?.url
-        let badge = ws.activeTargetBadgeLabel ?? "Active File"
+        let badge = ws.activeTargetBadgeLabel ?? L10n.string("cowriter.activeFile")
         let isAux = ws.activeDocument?.isChapter == false
 
         if activeTab == .continueProse {
@@ -155,7 +155,7 @@ struct CowriterPanel: View {
             let lc = ParagraphContext.lineAndColumn(in: ws.activeBody, utf16Offset: offset)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Label("Cursor Target", systemImage: "cursorarrow.rays")
+                    Label(L10n.string("cowriter.cursorTarget"), systemImage: "cursorarrow.rays")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(badge)
@@ -166,7 +166,7 @@ struct CowriterPanel: View {
                         .foregroundStyle(isAux ? Color.orange : Color.accentColor)
                         .lineLimit(1)
                     Spacer()
-                    Text("Ln \(lc.line), Col \(lc.column)")
+                    Text(L10n.format("editor.lineCol", lc.line, lc.column))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -183,7 +183,7 @@ struct CowriterPanel: View {
             let snap = ws.activeSelectionSnapshot ?? (sameDoc ? session.capturedSelection : nil)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Label("Selected Passage", systemImage: "text.quote")
+                    Label(L10n.string("cowriter.selectedPassage"), systemImage: "text.quote")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(badge)
@@ -195,7 +195,7 @@ struct CowriterPanel: View {
                         .lineLimit(1)
                     Spacer()
                     if snap != nil {
-                        Button(showContextDetail ? "Hide Context" : "Show Above/Below") {
+                        Button(showContextDetail ? L10n.string("cowriter.hideContext") : L10n.string("cowriter.showContext")) {
                             showContextDetail.toggle()
                         }
                         .font(.caption2)
@@ -212,20 +212,20 @@ struct CowriterPanel: View {
 
                     if showContextDetail {
                         if !snap.above.isEmpty {
-                            Text("Above: \(snap.above)")
+                            Text(L10n.format("cowriter.above", snap.above))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
                         if !snap.below.isEmpty {
-                            Text("Below: \(snap.below)")
+                            Text(L10n.format("cowriter.below", snap.below))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
                     }
                 } else {
-                    Text("Highlight a passage in the open chapter or story file to critique it here.")
+                    Text(L10n.string("cowriter.highlightPrompt"))
                         .font(.caption)
                         .foregroundStyle(.orange)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,7 +239,7 @@ struct CowriterPanel: View {
 
     private func cursorSnippetPreview(offset: Int) -> String {
         let ns = ws.activeBody as NSString
-        guard ns.length > 0 else { return "Empty file — generation starts at beginning." }
+        guard ns.length > 0 else { return L10n.string("cowriter.emptyFilePreview") }
         let clamped = max(0, min(offset, ns.length))
         let start = max(0, clamped - 70)
         let end = min(ns.length, clamped + 45)
@@ -273,7 +273,7 @@ struct CowriterPanel: View {
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(isInputActive ? Color.accentColor : .secondary)
                             .frame(width: 10)
-                        Text("Steering")
+                        Text(L10n.string("cowriter.steering"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isInputActive ? .primary : .secondary)
                         if !ws.steering.isEmpty {
@@ -285,18 +285,18 @@ struct CowriterPanel: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isInputActive ? "Steering input active" : "Click to expand Steering")
-                .accessibilityLabel("Steering section")
+                .help(isInputActive ? L10n.string("cowriter.steering.activeHelp") : L10n.string("cowriter.steering.expandHelp"))
+                .accessibilityLabel(L10n.string("cowriter.steering.accessibility"))
 
                 Text(metrics.display)
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(overSoftLimit ? .orange : .secondary)
                     .lineLimit(1)
-                    .help(overSoftLimit ? "Large steering (> 2,000 units) competes with chapter context." : metrics.tooltip)
+                    .help(overSoftLimit ? L10n.string("cowriter.steering.largeWarning") : metrics.tooltip)
 
                 Spacer(minLength: 4)
 
-                Button("Clear") {
+                Button(L10n.string("common.clear")) {
                     ws.steering = Steering()
                 }
                 .font(.caption2)
@@ -306,13 +306,13 @@ struct CowriterPanel: View {
                 Button {
                     ws.pinScene()
                 } label: {
-                    Label("Pin", systemImage: "pin")
+                    Label(L10n.string("cowriter.pin"), systemImage: "pin")
                         .font(.caption2)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(ws.currentChapter == nil)
-                .help(ws.currentChapter == nil ? "Open a chapter to pin scene-specific steering." : "Save steering to scene/<chapter>.scene.md")
+                .help(ws.currentChapter == nil ? L10n.string("cowriter.pin.disabledHelp") : L10n.string("cowriter.pin.help"))
             }
             .frame(maxWidth: .infinity)
 
@@ -334,7 +334,7 @@ struct CowriterPanel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if ws.steering.text.isEmpty {
-                    Text("Write tone guidance, next scene beat, plot notes, or ideas — injected verbatim…")
+                    Text(L10n.string("cowriter.steering.placeholder"))
                         .font(.system(size: 13.5))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 11)
@@ -348,7 +348,7 @@ struct CowriterPanel: View {
                         .onTapGesture {
                             activateRegion(.input, focusSteering: true)
                         }
-                        .accessibilityLabel("Expand Steering input")
+                        .accessibilityLabel(L10n.string("cowriter.steering.expandAccessibility"))
                         .accessibilityAddTraits(.isButton)
                 }
             }
@@ -392,22 +392,22 @@ struct CowriterPanel: View {
                     Button {
                         ws.continueProse()
                     } label: {
-                        Label("Continue", systemImage: "play.fill")
+                        Label(L10n.string("cowriter.continue"), systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(ws.busy)
-                    .help("Continue from cursor in \(ws.activeTargetName ?? "open file")")
+                    .help(L10n.format("cowriter.continue.help", ws.activeTargetName ?? L10n.string("cowriter.openFile")))
                 } else {
                     Button {
                         ws.suggestOnSelection()
                     } label: {
-                        Label("Critique Selection", systemImage: "wand.and.stars")
+                        Label(L10n.string("cowriter.critiqueSelection"), systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(ws.busy || (ws.activeSelectionSnapshot?.text.isEmpty ?? true))
-                    .help("Analyze strengths, weaknesses, and actionable suggestions for the selected passage")
+                    .help(L10n.string("cowriter.critiqueSelection.help"))
                 }
 
                 ModelSelectorButton(task: task, includeMaxTokens: true)
@@ -423,7 +423,7 @@ struct CowriterPanel: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption2)
                         .foregroundStyle(.orange)
-                    Text("Near or over context window (\(estimate.badgeText))")
+                    Text(L10n.format("cowriter.nearOverWindow", estimate.badgeText))
                         .font(.caption2)
                         .foregroundStyle(.orange)
                         .lineLimit(1)
@@ -434,11 +434,11 @@ struct CowriterPanel: View {
             if ws.busy && !ws.isChatBusy {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    Text(activeTab == .continueProse ? "Generating prose…" : "Reviewing passage…")
+                    Text(activeTab == .continueProse ? L10n.string("cowriter.generatingProse") : L10n.string("cowriter.reviewingPassage"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Cancel") {
+                    Button(L10n.string("common.cancel")) {
                         ws.cancelAI()
                     }
                     .font(.caption2)
@@ -501,7 +501,7 @@ struct CowriterPanel: View {
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(isOutputActive ? Color.accentColor : .secondary)
                             .frame(width: 10)
-                        Text(activeTab == .suggestOnSelection ? "Critique" : "Draft")
+                        Text(activeTab == .suggestOnSelection ? L10n.string("cowriter.critique") : L10n.string("cowriter.draft"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isOutputActive ? .primary : .secondary)
                     }
@@ -509,12 +509,12 @@ struct CowriterPanel: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasAttempts)
-                .help(hasAttempts ? (isOutputActive ? "Output active" : "Click to expand Output") : "No output generated yet")
-                .accessibilityLabel("Output section")
+                .help(hasAttempts ? (isOutputActive ? L10n.string("cowriter.output.activeHelp") : L10n.string("cowriter.output.expandHelp")) : L10n.string("cowriter.output.noneHelp"))
+                .accessibilityLabel(L10n.string("cowriter.output.accessibility"))
 
                 if hasAttempts {
                     Stepper(
-                        "Attempt \(session.index + 1) of \(session.attempts.count)",
+                        L10n.format("cowriter.attempt", session.index + 1, session.attempts.count),
                         value: Binding(
                             get: { session.index },
                             set: {
@@ -534,7 +534,7 @@ struct CowriterPanel: View {
                     Button {
                         ws.regenerate(for: activeTab)
                     } label: {
-                        Label("Regenerate", systemImage: "arrow.clockwise")
+                        Label(L10n.string("cowriter.regenerate"), systemImage: "arrow.clockwise")
                             .font(.caption2)
                     }
                     .buttonStyle(.bordered)
@@ -545,7 +545,7 @@ struct CowriterPanel: View {
             .frame(maxWidth: .infinity)
 
             if isOutputActive, let thinking = session.current?.thinking, !thinking.isEmpty {
-                DisclosureGroup("Model Thinking", isExpanded: $showThinking) {
+                DisclosureGroup(L10n.string("cowriter.modelThinking"), isExpanded: $showThinking) {
                     ScrollView {
                         Text(thinking)
                             .font(.caption2)
@@ -562,13 +562,13 @@ struct CowriterPanel: View {
 
             if !hasAttempts {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(activeTab == .suggestOnSelection ? "No critique yet" : "No draft yet")
+                    Text(activeTab == .suggestOnSelection ? L10n.string("cowriter.noCritiqueYet") : L10n.string("cowriter.noDraftYet"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(
                         activeTab == .continueProse
-                        ? "Drafts appear here without changing your open file until you click Insert, → Notes, or → Inspiration."
-                        : "Critiques cover strengths, weaknesses, and concrete edits — save to → Notes or quote at your cursor."
+                        ? L10n.string("cowriter.noDraftDetail")
+                        : L10n.string("cowriter.noCritiqueDetail")
                     )
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
@@ -613,7 +613,7 @@ struct CowriterPanel: View {
                             .onTapGesture {
                                 activateRegion(.output, focusSteering: false)
                             }
-                            .accessibilityLabel("Expand Draft output")
+                            .accessibilityLabel(L10n.string("cowriter.expandOutputAccessibility"))
                             .accessibilityAddTraits(.isButton)
                     }
                 }
@@ -653,13 +653,13 @@ struct CowriterPanel: View {
                     Image(systemName: scope.isSelection ? "selection.pin.in.out" : "doc.plaintext")
                         .font(.caption2)
                         .foregroundStyle(scope.isSelection ? Color.accentColor : .secondary)
-                    Text(hasAttempts ? scope.chipLabel : "Generate output to enable actions")
+                    Text(hasAttempts ? scope.chipLabel : L10n.string("cowriter.generateToEnableActions"))
                         .font(.caption2.weight(scope.isSelection ? .semibold : .regular))
                         .foregroundStyle(scope.isSelection ? Color.accentColor : .secondary)
                         .lineLimit(1)
                     Spacer()
                 }
-                .help("Select part of the output to apply actions only to that selection; with nothing selected, actions apply to the whole output.")
+                .help(L10n.string("cowriter.actionScope.help"))
 
                 singleActionRow(scope: scope, disabled: ws.busy || !hasAttempts || isDraftEmpty)
             }
@@ -691,28 +691,28 @@ struct CowriterPanel: View {
         if activeTab == .continueProse {
             WrappingActionRow(spacing: 8, lineSpacing: 8) {
                 resultActionButton(
-                    title: "Insert",
+                    title: L10n.string("cowriter.action.insert"),
                     icon: "text.insert",
                     prominent: true,
-                    help: "\(scope.chipLabel) — inserts at your cursor in \(ws.activeTargetName ?? "the open file")."
+                    help: L10n.format("cowriter.action.insert.help", scope.chipLabel, ws.activeTargetName ?? L10n.string("cowriter.theOpenFile"))
                 ) {
                     applyDestination(targetText, .insertAtCursor)
                 }
 
                 resultActionButton(
-                    title: "→ Notes",
+                    title: L10n.string("cowriter.action.toNotes"),
                     icon: nil,
                     prominent: false,
-                    help: "\(scope.chipLabel) — appends to notes/suggestions.md."
+                    help: L10n.format("cowriter.action.toNotes.help", scope.chipLabel)
                 ) {
                     applyDestination(targetText, .notes)
                 }
 
                 resultActionButton(
-                    title: "→ Inspiration",
+                    title: L10n.string("cowriter.action.toInspiration"),
                     icon: nil,
                     prominent: false,
-                    help: "\(scope.chipLabel) — appends to inspiration/bank.md."
+                    help: L10n.format("cowriter.action.toInspiration.help", scope.chipLabel)
                 ) {
                     applyDestination(targetText, .inspiration)
                 }
@@ -722,19 +722,19 @@ struct CowriterPanel: View {
             // §2.4: Suggest output is editorial critique — → Notes is primary, Insert at Cursor is secondary, no Replace.
             WrappingActionRow(spacing: 8, lineSpacing: 8) {
                 resultActionButton(
-                    title: "→ Notes",
+                    title: L10n.string("cowriter.action.toNotes"),
                     icon: "note.text.badge.plus",
                     prominent: true,
-                    help: "\(scope.chipLabel) — saves critique to notes/suggestions.md."
+                    help: L10n.format("cowriter.action.critiqueToNotes.help", scope.chipLabel)
                 ) {
                     applyDestination(targetText, .notes)
                 }
 
                 resultActionButton(
-                    title: "Insert at Cursor",
+                    title: L10n.string("cowriter.action.insertAtCursor"),
                     icon: "text.insert",
                     prominent: false,
-                    help: "\(scope.chipLabel) — quotes into \(ws.activeTargetName ?? "the open file") at your cursor."
+                    help: L10n.format("cowriter.action.quoteAtCursor.help", scope.chipLabel, ws.activeTargetName ?? L10n.string("cowriter.theOpenFile"))
                 ) {
                     applyDestination(targetText, .insertAtCursor)
                 }
@@ -820,11 +820,11 @@ struct CowriterPanel: View {
             }
 
             HStack(spacing: 6) {
-                TextField("Follow-up steer (e.g. shorter, focus on dialogue)", text: $followUpText)
+                TextField(L10n.string("cowriter.followUpSteer.placeholder"), text: $followUpText)
                     .textFieldStyle(.roundedBorder)
                     .font(.caption)
                     .onSubmit { submitSteer() }
-                Button("Steer") {
+                Button(L10n.string("cowriter.steer")) {
                     submitSteer()
                 }
                 .buttonStyle(.bordered)
@@ -846,9 +846,9 @@ struct CowriterPanel: View {
 
     private var noProjectCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Cowriter Studio")
+            Text(L10n.string("cowriter.noProject.title"))
                 .font(.headline)
-            Text("Open or create a novel folder to work with Continue, Suggest, and Chat.")
+            Text(L10n.string("cowriter.noProject.detail"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -859,13 +859,13 @@ struct CowriterPanel: View {
 
     private var noDocumentCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Open a File")
+            Text(L10n.string("cowriter.noDocument.title"))
                 .font(.headline)
-            Text("Select or create a chapter or story file (such as Worldbook lore, Notes, or Style) in the Navigator to use Continue or Suggest.")
+            Text(L10n.string("cowriter.noDocument.detail"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if ws.currentChapter == nil {
-                Button("Create Chapter 1") { ws.newChapter() }
+                Button(L10n.string("sidebar.createChapter1")) { ws.newChapter() }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
             }

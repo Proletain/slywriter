@@ -8,7 +8,7 @@ enum FolderPicker {
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.prompt = prompt
-        panel.message = "Select a folder for your novel project"
+        panel.message = L10n.string("folderPicker.message")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false

@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "slywriter",
+    defaultLocalization: "en",
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "SlyWriter", targets: ["SlyWriter"])
@@ -10,7 +11,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "SlyWriter",
-            path: "Sources/SlyWriter"
+            path: "Sources/SlyWriter",
+            resources: [.process("Resources")]
         ),
         .testTarget(
             name: "SlyWriterTests",
