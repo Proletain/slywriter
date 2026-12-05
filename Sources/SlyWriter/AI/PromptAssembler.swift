@@ -64,11 +64,11 @@ enum PromptAssembler {
                 """
             } else {
                 user = """
-                ### \(input.targetArea.title) (\(input.targetName))
+                ### \(input.targetArea.canonicalTitle) (\(input.targetName))
                 \(docWithCursor)
 
                 ### Task
-                Continue directly from <<<CURSOR>>> for this \(input.targetArea.title.lowercased()) document. Output ONLY the new text to insert at <<<CURSOR>>>, matching the file's structure, language, and purpose (no extra commentary or code fences).
+                Continue directly from <<<CURSOR>>> for this \(input.targetArea.canonicalTitle.lowercased()) document. Output ONLY the new text to insert at <<<CURSOR>>>, matching the file's structure, language, and purpose (no extra commentary or code fences).
                 """
             }
 
@@ -91,7 +91,7 @@ enum PromptAssembler {
                 """
             } else {
                 user = """
-                ### Target File: \(input.targetArea.title) (\(input.targetName))
+                ### Target File: \(input.targetArea.canonicalTitle) (\(input.targetName))
 
                 <<<CONTEXT_ABOVE>>>
                 \(input.above)
@@ -103,7 +103,7 @@ enum PromptAssembler {
                 \(input.below)
 
                 ### Task
-                Critique <<<SELECTION>>> for this \(input.targetArea.title.lowercased()) file in light of <<<CONTEXT_ABOVE>>>, <<<CONTEXT_BELOW>>>, and established story canon. Reply in the document's language within 300–500 words (or 300–500 字) covering **Strengths**, **Weaknesses**, and **3–5 actionable Suggestions** (with at most one brief marked illustrative snippet if helpful).
+                Critique <<<SELECTION>>> for this \(input.targetArea.canonicalTitle.lowercased()) file in light of <<<CONTEXT_ABOVE>>>, <<<CONTEXT_BELOW>>>, and established story canon. Reply in the document's language within 300–500 words (or 300–500 字) covering **Strengths**, **Weaknesses**, and **3–5 actionable Suggestions** (with at most one brief marked illustrative snippet if helpful).
                 """
             }
         }
@@ -151,7 +151,7 @@ enum PromptAssembler {
         if !excerpt.isEmpty {
             let heading = input.targetArea == .chapters
                 ? "### Manuscript Excerpt (up to \(input.chapterContextLimit) chars)"
-                : "### Active \(input.targetArea.title) Excerpt (\(input.targetName), up to \(input.chapterContextLimit) chars)"
+                : "### Active \(input.targetArea.canonicalTitle) Excerpt (\(input.targetName), up to \(input.chapterContextLimit) chars)"
             sysParts.append("\(heading)\n\n\(excerpt)")
         }
 

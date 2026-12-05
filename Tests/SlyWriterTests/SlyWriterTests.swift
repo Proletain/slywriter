@@ -1969,4 +1969,98 @@ final class SlyWriterTests: XCTestCase {
         XCTAssertTrue(missingKeys.isEmpty, "Keys used in Swift but missing in en.lproj: \(missingKeys)")
         XCTAssertTrue(unusedKeys.isEmpty, "Unused keys in Localizable.strings: \(unusedKeys)")
     }
+
+    // MARK: - Inline Memory Chart Page Integration
+
+    @MainActor
+    func testMemoryChartIntegratesInlineIntoEditPageWithModeSwitchingAndFlush() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try ProjectBootstrap.seedFullNovel(at: dir)
+
+        let ws = WorkspaceStore()
+        await ws.open(dir)
+
+        let chartItem = try XCTUnwrap((ws.areaFiles[.memory] ?? []).first { $0.url.lastPathComponent == "chart.md" })
+
+        ws.openMemoryChart()
+        XCTAssertEqual(ws.activeDocument, .auxiliary(chartItem))
+        XCTAssertEqual(ws.memoryViewMode, .table)
+        XCTAssertNil(ws.memoryTableFallbackNotice)
+
+        // Mutate table and write to auxiliaryBody (same path as inline MemoryEditor)
+        var doc = try MemoryTableParser.parse(ws.auxiliaryBody).get()
+        doc.addRow()
+        doc.rows[0][2] = "Broken watch"
+        doc.rows[0][3] = "Stopped at 3:14"
+        ws.auxiliaryBody = doc.serialize()
+
+        // Switching back to active chapter flushes chart.md automatically
+        ws.returnToActiveChapter()
+        let savedOnDisk = try String(contentsOf: chartItem.url, encoding: .utf8)
+        XCTAssertTrue(savedOnDisk.contains("Broken watch"))
+        XCTAssertTrue(savedOnDisk.contains("Stopped at 3:14"))
+
+        // Reopen chart.md and verify mode switching + malformed Markdown fallback
+        ws.selectAuxiliaryFile(chartItem)
+        XCTAssertEqual(ws.memoryViewMode, .table)
+
+        ws.setMemoryViewMode(.markdown)
+        XCTAssertEqual(ws.memoryViewMode, .markdown)
+
+        ws.auxiliaryBody = "Just freeform notes without a Markdown table."
+        ws.setMemoryViewMode(.table)
+        XCTAssertEqual(ws.memoryViewMode, .markdown, "Malformed table must stay in Markdown mode")
+        XCTAssertNotNil(ws.memoryTableFallbackNotice)
+
+        // Applying an AI proposal updates auxiliaryBody in place
+        let proposed = doc.serialize()
+        ws.memoryProposal = MemoryDiff.buildProposal(current: ws.auxiliaryBody, proposedRaw: proposed)
+        ws.applyMemoryProposal()
+        XCTAssertNil(ws.memoryProposal)
+        XCTAssertTrue(ws.auxiliaryBody.contains("Broken watch"))
+    }
+
+    // MARK: - §11 Story Files & Area Localization
+
+    func testLocalizedAreaTitlesAndRolesAcrossBundles() throws {
+        let bundle = L10n.bundle(for: .zhHK)
+        for area in ProjectArea.allCases {
+            let titleKey = "area.\(area.rawValue).title"
+            let roleKey = "area.\(area.rawValue).role"
+            let title = bundle.localizedString(forKey: titleKey, value: nil, table: nil)
+            let role = bundle.localizedString(forKey: roleKey, value: nil, table: nil)
+            XCTAssertFalse(title.isEmpty)
+            XCTAssertFalse(role.isEmpty)
+            XCTAssertNotEqual(title, titleKey)
+            XCTAssertNotEqual(role, roleKey)
+        }
+    }
+
+    func testStoryFileTemplatesLocalizeHumanTextAndKeepCanonicalHeaders() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try ProjectBootstrap.seedFullNovel(at: dir, contentLanguage: .zhHK)
+
+        let notes = try String(contentsOf: dir.appendingPathComponent("notes/suggestions.md"), encoding: .utf8)
+        XCTAssertTrue(notes.hasPrefix("# 筆記"))
+
+        let inspiration = try String(contentsOf: dir.appendingPathComponent("inspiration/bank.md"), encoding: .utf8)
+        XCTAssertTrue(inspiration.hasPrefix("# 靈感（未使用的續寫）"))
+
+        let memoryText = try String(contentsOf: dir.appendingPathComponent("memory/chart.md"), encoding: .utf8)
+        XCTAssertTrue(memoryText.contains("# 故事記憶"))
+        XCTAssertTrue(memoryText.contains("version: 1"))
+        XCTAssertTrue(memoryText.contains("| id | type | subject | fact | chapter | status |"))
+        let parsedDoc = try MemoryTableParser.parse(memoryText).get()
+        XCTAssertEqual(parsedDoc.headers, ["id", "type", "subject", "fact", "chapter", "status"])
+
+        let worldbookTemplate = StoryFileTemplates.template(for: .worldbook, name: "hero", contentLanguage: .zhHK)
+        XCTAssertTrue(worldbookTemplate.contains("keys: [hero]"))
+        XCTAssertTrue(worldbookTemplate.contains("priority: 5"))
+        XCTAssertTrue(worldbookTemplate.contains("在此填寫設定詳情。"))
+
+        let mainPrompt = try String(contentsOf: dir.appendingPathComponent("prompts/main.md"), encoding: .utf8)
+        XCTAssertTrue(mainPrompt.contains("You help write fiction."))
+    }
 }

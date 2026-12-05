@@ -2,7 +2,6 @@
 "common.ok" = "好";
 "common.cancel" = "取消";
 "common.close" = "關閉";
-"common.done" = "完成";
 "common.add" = "加入";
 "common.clear" = "清除";
 "common.copy" = "拷貝";
@@ -154,7 +153,6 @@
 /* 編輯器 */
 "editor.lineCol" = "第 %1$d 行，第 %2$d 欄";
 "editor.backToChapter" = "返回章節";
-"editor.openMemoryTable" = "開啟表格 / 差異編輯器…";
 "editor.createdChapter.feedback" = "已建立 %1$@";
 "editor.chapterBadge" = "章節";
 "editor.clickToRenameChapter" = "按一下編輯章節名稱";
@@ -268,8 +266,6 @@
 /* 記憶表 */
 "memory.mode.table" = "表格";
 "memory.mode.markdown" = "Markdown";
-"memory.title" = "故事記憶表";
-"memory.subtitle" = "`memory/chart.md` — 每次 AI 請求都會完整注入的權威故事狀態。";
 "memory.view" = "檢視";
 "memory.tableUnavailable" = "表格檢視無法使用：%1$@ 目前正編輯原始 Markdown，仍會原樣注入提示詞。";
 "memory.addRow" = "加入列";
@@ -279,7 +275,6 @@
 "memory.removeColumn.help" = "移除欄「%1$@」";
 "memory.noRows" = "尚無紀錄 — 按一下上方「加入列」以記錄劇情事實、角色或伏筆。";
 "memory.deleteRow.help" = "刪除第 %1$d 列";
-"memory.saveChart" = "儲存記憶表";
 "memory.proposeUpdate" = "根據目前章節產生更新建議";
 "memory.analyzingChapter" = "正在分析章節…";
 "memory.reviewProposal" = "審核 AI 記憶更新建議";
@@ -393,3 +388,21 @@
 "error.createChapter.detail" = "無法建立章節：%1$@";
 "error.saveBeforeTrash" = "移至垃圾桶前無法儲存尚未寫入的變更。";
 "error.saveBeforeClose" = "關閉前無法儲存你的變更。";
+
+/* 故事區域與記憶提示 */
+"area.chapters.title" = "章節";
+"area.chapters.role" = "正文手稿";
+"area.notes.title" = "筆記";
+"area.notes.role" = "靈感與建議（不會自動修改章節）";
+"area.inspiration.title" = "靈感";
+"area.inspiration.role" = "暫存續寫文段庫";
+"area.worldbook.title" = "世界書";
+"area.worldbook.role" = "依關鍵字觸發的設定條目";
+"area.memory.title" = "記憶";
+"area.memory.role" = "權威故事狀態表";
+"area.prompts.title" = "提示詞";
+"area.prompts.role" = "系統與動作提示詞範本";
+"area.scene.title" = "場景引導";
+"area.scene.role" = "固定分章引導";
+"area.style.title" = "文風";
+"area.style.role" = "文風與對白範例";

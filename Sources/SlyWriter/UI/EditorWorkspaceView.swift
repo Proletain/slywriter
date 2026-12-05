@@ -160,7 +160,9 @@ struct EditorWorkspaceView: View {
     }
 
     private func auxiliaryEditor(item: ProjectFileItem) -> some View {
-        VStack(spacing: 0) {
+        let isMemoryChart = item.area == .memory && item.url.lastPathComponent == "chart.md"
+
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Label(item.displayName, systemImage: item.area.iconName)
                     .font(.headline)
@@ -175,13 +177,30 @@ struct EditorWorkspaceView: View {
 
                 Spacer()
 
-                let lc = ws.auxiliaryCursorLineColumn
-                Text(L10n.format("editor.lineCol", lc.line, lc.column))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                if isMemoryChart && ws.memoryProposal == nil {
+                    Picker(L10n.string("memory.view"), selection: Binding(
+                        get: { ws.memoryViewMode },
+                        set: { ws.setMemoryViewMode($0) }
+                    )) {
+                        ForEach(MemoryViewMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 156)
+                }
 
-                Text("·")
-                    .foregroundStyle(.tertiary)
+                if !isMemoryChart || ws.memoryViewMode == .markdown {
+                    let lc = ws.auxiliaryCursorLineColumn
+                    Text(L10n.format("editor.lineCol", lc.line, lc.column))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+                }
 
                 let metrics = TextMetrics.measure(ws.auxiliaryBody)
                 Text(metrics.display)
@@ -208,14 +227,14 @@ struct EditorWorkspaceView: View {
 
             InfoBanner(
                 hintID: "auxiliary.\(item.area.rawValue)",
-                message: "\(item.relativePath) — \(item.area.roleDescription)",
-                actionTitle: item.area == .memory ? L10n.string("editor.openMemoryTable") : nil,
-                onAction: item.area == .memory ? { ws.showMemorySheet = true } : nil
+                message: "\(item.relativePath) — \(item.area.roleDescription)"
             )
 
             Divider()
 
-            if let snap = ws.auxiliarySelectionSnapshot, !snap.text.isEmpty {
+            if (!isMemoryChart || ws.memoryViewMode == .markdown),
+               let snap = ws.auxiliarySelectionSnapshot,
+               !snap.text.isEmpty {
                 selectionReadyBar(charCount: snap.text.count)
             }
 
@@ -223,15 +242,19 @@ struct EditorWorkspaceView: View {
                 saveErrorBanner(message: msg)
             }
 
-            ChapterTextView(
-                text: $ws.auxiliaryBody,
-                pendingCursorOffset: $ws.pendingAuxiliaryCursorUpdate,
-                fontSize: editorFontSize,
-                undoableEditSerial: ws.auxiliaryUndoableEditSerial
-            ) { cursor, range in
-                ws.updateAuxiliaryEditorState(cursorOffset: cursor, selectionRange: range)
+            if isMemoryChart {
+                MemoryEditor(item: item, editorFontSize: editorFontSize)
+            } else {
+                ChapterTextView(
+                    text: $ws.auxiliaryBody,
+                    pendingCursorOffset: $ws.pendingAuxiliaryCursorUpdate,
+                    fontSize: editorFontSize,
+                    undoableEditSerial: ws.auxiliaryUndoableEditSerial
+                ) { cursor, range in
+                    ws.updateAuxiliaryEditorState(cursorOffset: cursor, selectionRange: range)
+                }
+                .id(item.url)
             }
-            .id(item.url)
         }
     }
 

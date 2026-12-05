@@ -1,6 +1,6 @@
 # slywriter — Update Plan: Interface Languages
 
-> Version: **v29 (2026-12-04)** · Scope: localization of the interface plus a per-novel content language for chapter naming.
+> Version: **v30 (2026-12-04)** · Scope: localization of the interface plus a per-novel content language for chapter naming.
 > Current state: **no localization infrastructure exists.** All UI strings are hardcoded English (`Text`/`Button`/`Label` literals: ~235 call sites, plus alerts, errors, and AppKit panel strings). `Package.swift` declares no resources and no `defaultLocalization`. Chapter generation is hardcoded to `chapter N.md`; only the parser knows `第N章`.
 > Changelog: §9.
 
@@ -22,6 +22,7 @@
 | Info hints | Dismissible with one click; the dismissal is persisted per hint and never reappears |
 | Settings storage | Non-secret settings live in **`UserDefaults`**; `secrets.json` holds API keys (plus the shipped provider-visibility flag) |
 | Localization coverage | 94 keys per language, but ~171 UI literals still hardcoded English | Every user-facing string goes through `L10n` |
+| Hints & story files | `ProjectArea.title/roleDescription`, banner copy, and default file headings are English-only | Localize the UI text; localize human-readable template content by content language; keep machine-readable parts canonical |
 
 ---
 
@@ -202,6 +203,7 @@ enum AppLanguage: String, CaseIterable {
 | **8** | Home “Move to Trash…” + confirmation + recents cleanup | 1–2 h |
 | **9** | Localization coverage completion: extract ~171 literals, translate, lint + review | 15–20 h |
 | **10** | Memory chart opens in the table editor by default; raw Markdown secondary | 2–3 h |
+| **11** | Hints + Story Files localization (UI labels, role descriptions, default file headings) | 4–6 h |
 
 Total ≈ 21–30 h.
 
@@ -278,6 +280,13 @@ Total ≈ 21–30 h.
 - [ ] The memory hint no longer shows an Open Table button
 - [ ] Its copy explains that this is the raw Markdown view and how to reopen the table editor
 - [ ] Hints for notes / worldbook / other areas are unchanged
+
+**Hints & story files**
+- [ ] Area names and role descriptions are localized in all four languages
+- [ ] The auxiliary banner and memory raw-view copy are localized
+- [ ] Default notes / inspiration / memory / style headings follow the novel's content language
+- [ ] Machine headers (memory table, YAML keys) stay canonical and parse correctly
+- [ ] Prompt templates stay English
 
 ## 9. Follow-up UI Fixes
 
@@ -411,7 +420,63 @@ Prompt templates, provider error bodies, user content, and logs stay untranslate
 - [ ] German labels fit at the minimum window width without truncating critical text
 - [ ] The zh-HK wording fixes above are applied
 
-## 11. Changelog
+## 11. Hints and Story Files Localization
+
+### 11.1 Scope
+Three surfaces, all currently English-only:
+1. **Story Files UI** — the `STORY FILES` header, the area names (`Notes`, `Inspiration`, `Worldbook`, `Memory`, `Prompts`, `Scene Steering`, `Style`), their role descriptions, empty states, and the “New … file” sheet.
+2. **Info hints** — the banner above an auxiliary file (`EditorWorkspaceView.swift:209`), including the memory raw-view copy from §9.5.
+3. **Default story files** — the human-readable content created when a novel is scaffolded or a new file is added.
+
+### 11.2 Story Files UI
+- `ProjectArea.title` and `ProjectArea.roleDescription` are hardcoded English (`Core/ProjectArea.swift:15-39`); every `Text(area.title)` and the banner use them directly.
+- Replace with localized lookups keyed by the area raw value:
+  - `area.notes.title`, `area.notes.role`, … for all eight areas (including chapters).
+  - Keep `rawValue` and `folderName` unchanged — they are the filesystem contract.
+- Localize the `STORY FILES` header, empty states, new-file sheet title/placeholder, and the memory role description.
+- German role text is long; allow two lines and keep the banner wrapping rather than truncating.
+
+### 11.3 Hints
+- Build the banner message as `relativePath — L10n(role)`; the memory variant uses the new `hint.memory.rawMarkdown` copy from §9.5.
+- Hint IDs stay unchanged (`auxiliary.notes`, …), so existing dismissals keep working.
+- The banner remains dismissible; its text is the only explanation of the raw Markdown view, so the copy must be clear.
+
+### 11.4 Default story files
+Localize **human-readable** content by the novel's content language; keep **machine-readable** parts canonical.
+
+| File | Localize | Keep canonical |
+|---|---|---|
+| `notes/suggestions.md` | `# Notes` heading → `# 笔记` / `# 筆記` / `# Notizen` | — |
+| `inspiration/bank.md` | `# Inspiration (unused Continue)` | — |
+| `memory/chart.md` | `# Story memory` heading | table header `id \| type \| subject \| fact \| chapter \| status`; `version` frontmatter |
+| `style/examples.md` | placeholder sentence | — |
+| `worldbook/*.md` | placeholder body text | YAML `keys`, `priority` |
+| `scene/*.scene.md` | pinned prose (user content) | YAML `pinned_steering` |
+| `prompts/**` | — | **all prompt templates stay English** (model instructions) |
+| `chat/*.json` | — | schema keys |
+
+Implementation:
+- New `StoryFileTemplates` helper: `template(for: ProjectArea, contentLanguage:)` for notes / inspiration / memory / style / worldbook.
+- `ProjectBootstrap.ensureLayout` and `seedFullNovel` pass `contentLanguage` into the default-file writer instead of using the static English `DefaultFiles.all`.
+- `WorkspaceStore.createAuxiliaryFile` currently receives an English `initialContent` from the sidebar sheet; it should ask `StoryFileTemplates` instead.
+- Chapter filenames/headings already follow `ChapterNaming`.
+
+### 11.5 Compatibility
+- Existing novels are never rewritten; their English headings stay.
+- New files in an existing novel use the novel's `contentLanguage` (or the inferred one).
+- Changing content language affects new files only.
+- The memory parser and worldbook parser must keep working with localized headings; add tests that parse a zh-HK chart and worldbook.
+
+### 11.6 Acceptance
+- [ ] `STORY FILES`, all area names, role descriptions, empty states, and new-file sheets are localized in en / zh-Hans / zh-HK / de
+- [ ] The auxiliary banner uses the localized role text; the memory banner has no action button and explains the raw view
+- [ ] A zh-HK novel scaffolds `# 筆記`, `# 靈感`, `# 故事記憶` (or equivalent) headings
+- [ ] Memory table headers and YAML keys remain English and still parse
+- [ ] Prompt templates remain English
+- [ ] Existing novels are untouched; new files follow the novel's content language
+- [ ] No mixed-language Story Files screen remains
+
+## 12. Changelog
 
 | Version | Date | Content |
 |---|---|---|
@@ -426,3 +491,4 @@ Prompt templates, provider error bodies, user content, and logs stay untranslate
 | v27 | 2026-12-04 | Added §10 localization coverage completion: extract ~171 remaining literals, localize AppKit surfaces and tooltips, lint + key parity, zh-HK/zh-Hans wording fixes |
 | v28 | 2026-12-04 | Added §9.5: selecting `memory/chart.md` opens the table editor by default; raw Markdown stays as the secondary entry via the sheet toggle |
 | v29 | 2026-12-04 | §9.5: removed the hint banner's Open Table action and updated its copy to explain the raw Markdown view and how to reopen the table editor |
+| v30 | 2026-12-04 | Added §11: localize Story Files UI, auxiliary hints, and default human-readable file headings by content language; keep table headers, YAML keys, and prompt templates canonical |

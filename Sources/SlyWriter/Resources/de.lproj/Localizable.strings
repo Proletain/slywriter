@@ -2,7 +2,6 @@
 "common.ok" = "OK";
 "common.cancel" = "Abbrechen";
 "common.close" = "Schließen";
-"common.done" = "Fertig";
 "common.add" = "Hinzufügen";
 "common.clear" = "Leeren";
 "common.copy" = "Kopieren";
@@ -154,7 +153,6 @@
 /* Editor */
 "editor.lineCol" = "Z. %1$d, Sp. %2$d";
 "editor.backToChapter" = "Zurück zum Kapitel";
-"editor.openMemoryTable" = "Tabelle / Diff-Editor öffnen…";
 "editor.createdChapter.feedback" = "%1$@ erstellt";
 "editor.chapterBadge" = "Kapitel";
 "editor.clickToRenameChapter" = "Klicken, um Kapitelnamen zu bearbeiten";
@@ -268,8 +266,6 @@
 /* Handlungsgedächtnis */
 "memory.mode.table" = "Tabelle";
 "memory.mode.markdown" = "Markdown";
-"memory.title" = "Handlungsgedächtnis";
-"memory.subtitle" = "`memory/chart.md` — verbindlicher Handlungsstand für jede KI-Anfrage.";
 "memory.view" = "Ansicht";
 "memory.tableUnavailable" = "Tabellenansicht nicht verfügbar: %1$@ Roh-Markdown wird bearbeitet und unverändert in Prompts eingefügt.";
 "memory.addRow" = "Zeile hinzufügen";
@@ -279,7 +275,6 @@
 "memory.removeColumn.help" = "Spalte „%1$@“ entfernen";
 "memory.noRows" = "Noch keine Zeilen — klicke oben auf „Zeile hinzufügen“, um Fakten, Figuren oder Handlungsstränge festzuhalten.";
 "memory.deleteRow.help" = "Zeile %1$d löschen";
-"memory.saveChart" = "Tabelle sichern";
 "memory.proposeUpdate" = "Update aus Kapitel vorschlagen";
 "memory.analyzingChapter" = "Kapitel wird analysiert…";
 "memory.reviewProposal" = "Vorgeschlagenes Gedächtnis-Update prüfen";
@@ -393,3 +388,21 @@
 "error.createChapter.detail" = "Kapitel konnte nicht erstellt werden: %1$@";
 "error.saveBeforeTrash" = "Ausstehende Änderungen konnten vor dem Verschieben in den Papierkorb nicht gesichert werden.";
 "error.saveBeforeClose" = "Deine Änderungen konnten vor dem Schließen nicht gesichert werden.";
+
+/* Projektbereiche & Gedächtnis-Hinweis */
+"area.chapters.title" = "Kapitel";
+"area.chapters.role" = "Aktives Manuskript";
+"area.notes.title" = "Notizen";
+"area.notes.role" = "Ideen & Vorschläge (ändert Kapitel nie automatisch)";
+"area.inspiration.title" = "Inspiration";
+"area.inspiration.role" = "Zwischenablage für Fortsetzungen";
+"area.worldbook.title" = "Weltenbuch";
+"area.worldbook.role" = "Schlagwort-gesteuerte Lore-Einträge";
+"area.memory.title" = "Gedächtnis";
+"area.memory.role" = "Verbindliche Story-Zustandstabelle";
+"area.prompts.title" = "Prompts";
+"area.prompts.role" = "System- & Aktions-Promptvorlagen";
+"area.scene.title" = "Szenenführung";
+"area.scene.role" = "Fixierte Kapitel-Anweisungen";
+"area.style.title" = "Stil";
+"area.style.role" = "Stimme & Prosa-Beispiele";

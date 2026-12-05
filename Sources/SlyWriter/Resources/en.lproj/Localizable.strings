@@ -2,7 +2,6 @@
 "common.ok" = "OK";
 "common.cancel" = "Cancel";
 "common.close" = "Close";
-"common.done" = "Done";
 "common.add" = "Add";
 "common.clear" = "Clear";
 "common.copy" = "Copy";
@@ -154,7 +153,6 @@
 /* Editor */
 "editor.lineCol" = "Ln %1$d, Col %2$d";
 "editor.backToChapter" = "Back to Chapter";
-"editor.openMemoryTable" = "Open Table / Diff Editor…";
 "editor.createdChapter.feedback" = "Created %1$@";
 "editor.chapterBadge" = "Chapter";
 "editor.clickToRenameChapter" = "Click to edit chapter name";
@@ -268,8 +266,6 @@
 /* Memory */
 "memory.mode.table" = "Table";
 "memory.mode.markdown" = "Markdown";
-"memory.title" = "Story Memory Chart";
-"memory.subtitle" = "`memory/chart.md` — authoritative story state injected into every AI request.";
 "memory.view" = "View";
 "memory.tableUnavailable" = "Table view unavailable: %1$@ Editing raw Markdown — the file is still injected verbatim into prompts.";
 "memory.addRow" = "Add Row";
@@ -279,7 +275,6 @@
 "memory.removeColumn.help" = "Remove column \"%1$@\"";
 "memory.noRows" = "No rows yet — click \"Add Row\" above to record story facts, characters, or threads.";
 "memory.deleteRow.help" = "Delete row %1$d";
-"memory.saveChart" = "Save Chart";
 "memory.proposeUpdate" = "Propose Update from Chapter";
 "memory.analyzingChapter" = "Analyzing chapter…";
 "memory.reviewProposal" = "Review Proposed Memory Update";
@@ -393,3 +388,21 @@
 "error.createChapter.detail" = "Failed to create chapter: %1$@";
 "error.saveBeforeTrash" = "Could not save pending changes before moving to the Trash.";
 "error.saveBeforeClose" = "Could not save your changes before closing.";
+
+/* Project Areas & Memory Hint */
+"area.chapters.title" = "Chapters";
+"area.chapters.role" = "Active Manuscript";
+"area.notes.title" = "Notes";
+"area.notes.role" = "Ideas & Suggestions (never auto-edits chapters)";
+"area.inspiration.title" = "Inspiration";
+"area.inspiration.role" = "Deferred Continue Prose Bank";
+"area.worldbook.title" = "Worldbook";
+"area.worldbook.role" = "Keyword-Triggered Lore Entries";
+"area.memory.title" = "Memory";
+"area.memory.role" = "Authoritative Story-State Chart";
+"area.prompts.title" = "Prompts";
+"area.prompts.role" = "System & Action Prompt Templates";
+"area.scene.title" = "Scene Steering";
+"area.scene.role" = "Pinned Per-Chapter Steering";
+"area.style.title" = "Style";
+"area.style.role" = "Voice & Prose Examples";

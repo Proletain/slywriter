@@ -100,7 +100,7 @@ struct RootView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if ws.project != nil {
                     Button {
-                        ws.showMemorySheet = true
+                        ws.openMemoryChart()
                     } label: {
                         Label(L10n.string("root.memoryChart"), systemImage: "tablecells")
                     }
@@ -121,10 +121,6 @@ struct RootView: View {
                     .help(L10n.string("root.toggleCowriter.help"))
                 }
             }
-        }
-        .sheet(isPresented: $ws.showMemorySheet) {
-            MemoryEditor()
-                .environmentObject(ws)
         }
         .sheet(isPresented: $ws.showRenameOpenNovelSheet) {
             if let proj = ws.project {

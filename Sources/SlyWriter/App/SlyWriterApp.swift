@@ -51,7 +51,7 @@ struct SlyWriterApp: App {
 
                 Divider()
 
-                Button(L10n.string("app.memoryChart")) { workspace.showMemorySheet = true }
+                Button(L10n.string("app.memoryChart")) { workspace.openMemoryChart() }
                     .keyboardShortcut("m", modifiers: [.command])
                     .disabled(workspace.project == nil)
             }

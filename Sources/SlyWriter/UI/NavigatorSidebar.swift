@@ -71,19 +71,8 @@ struct NavigatorSidebar: View {
         )
         .sheet(item: $creatingInArea) { area in
             NewAreaFileSheet(area: area, filename: $newFilename) { name in
-                let template: String
-                if area == .worldbook {
-                    template = """
-                    ---
-                    keys: [\(name)]
-                    priority: 5
-                    ---
-
-                    Lore details here.
-                    """
-                } else {
-                    template = "# \(name)\n\n"
-                }
+                let lang = ws.project?.contentLanguage ?? AppLanguage.defaultContentLanguage()
+                let template = StoryFileTemplates.template(for: area, name: name, contentLanguage: lang)
                 ws.createAuxiliaryFile(in: area, filename: name, initialContent: template)
             }
         }
@@ -302,7 +291,7 @@ struct NavigatorSidebar: View {
                             .help(L10n.format("sidebar.newAreaFile.help", area.folderName))
                         } else if area == .memory {
                             Button {
-                                ws.showMemorySheet = true
+                                ws.openMemoryChart()
                             } label: {
                                 Image(systemName: "arrow.triangle.2.circlepath")
                                     .font(.caption2)

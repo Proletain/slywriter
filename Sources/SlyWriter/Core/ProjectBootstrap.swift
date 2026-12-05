@@ -35,7 +35,10 @@ enum ProjectBootstrap {
                 try NovelProject.saveContentLanguage(contentLanguage, at: root)
             }
         }
-        for (rel, text) in DefaultFiles.all where !exists(root, rel) {
+        let resolvedLanguage = contentLanguage
+            ?? NovelProject.readMetadata(at: root)?.contentLanguage
+            ?? .en
+        for (rel, text) in StoryFileTemplates.defaultFiles(for: resolvedLanguage) where !exists(root, rel) {
             let url = root.appendingPathComponent(rel)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url, atomically: true, encoding: .utf8)
@@ -139,20 +142,14 @@ enum ProjectBootstrap {
         4. Optional: one short, clearly marked illustrative rewrite only when it helps. Do not output a full replacement passage.
         """
 
-        static let all: [(String, String)] = [
-            ("prompts/main.md", "You help write fiction. Maintain voice, continuity, and pacing. Never rewrite prose unless asked."),
-            ("prompts/persona.md", "You are a cowriter: write vivid scenes for Continue; give concise, constructive editorial critique for Suggest."),
-            ("prompts/narrator.md", "Third-person limited, past tense."),
-            ("prompts/scenario.md", "(Describe book premise, tone, and boundaries here.)"),
-            ("prompts/cot.md", "Optional planning inside <thinking>...</thinking>, followed by your response."),
-            ("prompts/presets/continue.md", "Continue directly from <<<CURSOR>>>. Output new prose only, matching the surrounding scene."),
-            ("prompts/presets/suggest.md", defaultSuggestPreset),
-            ("prompts/presets/chat.md", defaultChatPreset),
-            ("style/examples.md", "(Paste voice samples or dialogue excerpts here.)"),
-            ("memory/chart.md", defaultMemory),
-            ("notes/suggestions.md", "# Notes\n\n"),
-            ("inspiration/bank.md", "# Inspiration (unused Continue)\n\n")
-        ]
+        static let mainPrompt = "You help write fiction. Maintain voice, continuity, and pacing. Never rewrite prose unless asked."
+        static let personaPrompt = "You are a cowriter: write vivid scenes for Continue; give concise, constructive editorial critique for Suggest."
+        static let narratorPrompt = "Third-person limited, past tense."
+        static let scenarioPrompt = "(Describe book premise, tone, and boundaries here.)"
+        static let cotPrompt = "Optional planning inside <thinking>...</thinking>, followed by your response."
+        static let continuePreset = "Continue directly from <<<CURSOR>>>. Output new prose only, matching the surrounding scene."
+
+        static let all: [(String, String)] = StoryFileTemplates.defaultFiles(for: .en)
 
         static let defaultChatPreset = "Discuss the story, characters, plot beats, or phrasing with the writer. Be direct, thoughtful, and grounded in the story's lore and memory."
 

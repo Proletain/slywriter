@@ -2,49 +2,42 @@ import AppKit
 import SwiftUI
 
 struct MemoryEditor: View {
-    private enum Mode: String, CaseIterable, Identifiable {
-        case table
-        case markdown
-        var id: String { rawValue }
-        var label: String {
-            switch self {
-            case .table: return L10n.string("memory.mode.table")
-            case .markdown: return L10n.string("memory.mode.markdown")
-            }
-        }
-    }
-
     private struct CellCoord: Hashable {
         let row: Int
         let col: Int
     }
 
-    @EnvironmentObject var ws: WorkspaceStore
-    @Environment(\.dismiss) private var dismiss
+    let item: ProjectFileItem
+    let editorFontSize: Double
 
-    @State private var mode: Mode = .table
+    @EnvironmentObject var ws: WorkspaceStore
+
     @State private var tableDoc: MemoryTableDocument?
-    @State private var fallbackNotice: String?
+    @State private var lastSerializedFromTable = ""
     @State private var showRawProposed = false
     @State private var showAddColumnSheet = false
     @State private var newColumnName = ""
     @FocusState private var focusedCell: CellCoord?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            headerBar
-
+        VStack(spacing: 0) {
             if let err = ws.memoryError {
-                HStack {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                    Text(err).font(.caption)
-                    Spacer()
-                    Button(L10n.string("common.dismiss")) { ws.memoryError = nil }
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    Text(err)
                         .font(.caption)
-                        .buttonStyle(.borderless)
+                    Spacer()
+                    Button(L10n.string("common.dismiss")) {
+                        ws.memoryError = nil
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
                 }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.1)))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.red.opacity(0.1))
+                Divider()
             }
 
             if let proposal = ws.memoryProposal {
@@ -53,59 +46,32 @@ struct MemoryEditor: View {
                 editorContent
             }
         }
-        .padding(16)
-        .frame(minWidth: 760, minHeight: 520)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            parseAndSelectInitialMode()
+            syncFromAuxiliaryBody(ws.auxiliaryBody)
+        }
+        .onChange(of: ws.memoryViewMode) { _, newMode in
+            if newMode == .table {
+                syncFromAuxiliaryBody(ws.auxiliaryBody)
+            }
+        }
+        .onChange(of: ws.auxiliaryBody) { _, newValue in
+            guard newValue != lastSerializedFromTable else { return }
+            if ws.memoryViewMode == .table {
+                syncFromAuxiliaryBody(newValue)
+            }
         }
         .sheet(isPresented: $showAddColumnSheet) {
             addColumnSheet
         }
     }
 
-    // MARK: - Header
-
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.string("memory.title"))
-                    .font(.title2.bold())
-                Text(L10n.string("memory.subtitle"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            if ws.memoryProposal == nil {
-                Picker(L10n.string("memory.view"), selection: Binding(
-                    get: { mode },
-                    set: { switchMode(to: $0) }
-                )) {
-                    ForEach(Mode.allCases) { m in
-                        Text(m.label).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 170)
-            }
-
-            Button(L10n.string("common.done")) {
-                syncTableToMarkdownIfNeeded()
-                _ = ws.saveMemory()
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-        }
-    }
-
-    // MARK: - Editor Content (Table | Markdown)
+    // MARK: - Inline Editor Content (Table | Markdown)
 
     @ViewBuilder
     private var editorContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let notice = fallbackNotice {
+        VStack(spacing: 0) {
+            if let notice = ws.memoryTableFallbackNotice {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(.orange)
@@ -113,26 +79,35 @@ struct MemoryEditor: View {
                         .font(.caption)
                     Spacer()
                 }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.1)))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 7)
+                .background(Color.orange.opacity(0.1))
+                Divider()
             }
 
-            if mode == .table, tableDoc != nil {
-                tableGridView
+            actionSubBar
+
+            Divider()
+
+            if ws.memoryViewMode == .table, let doc = tableDoc {
+                tableGridView(doc: doc)
             } else {
-                TextEditor(text: $ws.memoryBody)
-                    .font(.monospaced(.body)())
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
+                ChapterTextView(
+                    text: $ws.auxiliaryBody,
+                    pendingCursorOffset: $ws.pendingAuxiliaryCursorUpdate,
+                    fontSize: editorFontSize,
+                    undoableEditSerial: ws.auxiliaryUndoableEditSerial
+                ) { cursor, range in
+                    ws.updateAuxiliaryEditorState(cursorOffset: cursor, selectionRange: range)
+                }
+                .id(item.url)
             }
-
-            footerToolbar
         }
     }
 
-    private var tableGridView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+    private var actionSubBar: some View {
+        HStack(spacing: 8) {
+            if ws.memoryViewMode == .table, tableDoc != nil {
                 Button {
                     mutateTable { $0.addRow() }
                     if let doc = tableDoc, !doc.rows.isEmpty {
@@ -156,152 +131,142 @@ struct MemoryEditor: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                Spacer()
-
                 Text(L10n.string("memory.tableTips"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+                    .lineLimit(1)
             }
 
-            if let doc = tableDoc {
-                ScrollView([.horizontal, .vertical]) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        // Header row
-                        HStack(spacing: 0) {
-                            Color.clear.frame(width: 30, height: 30)
-                            ForEach(Array(doc.headers.enumerated()), id: \.offset) { colIdx, header in
-                                HStack(spacing: 4) {
-                                    TextField(L10n.string("memory.columnPlaceholder"), text: Binding(
-                                        get: { tableDoc?.headers[safe: colIdx] ?? header },
-                                        set: { newVal in
-                                            mutateTable {
-                                                if $0.headers.indices.contains(colIdx) {
-                                                    $0.headers[colIdx] = newVal
-                                                }
-                                            }
-                                        }
-                                    ))
-                                    .textFieldStyle(.plain)
-                                    .font(.caption.weight(.bold))
-
-                                    if doc.headers.count > 1 {
-                                        Button {
-                                            mutateTable { $0.removeColumn(at: colIdx) }
-                                        } label: {
-                                            Image(systemName: "minus.circle")
-                                                .font(.caption2)
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help(L10n.format("memory.removeColumn.help", header))
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .frame(width: columnWidth(for: header), alignment: .leading)
-                                .background(Color(nsColor: .windowBackgroundColor))
-                                .overlay(Rectangle().stroke(Color.secondary.opacity(0.18), lineWidth: 0.5))
-                            }
-                        }
-
-                        if doc.rows.isEmpty {
-                            Text(L10n.string("memory.noRows"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(16)
-                        } else {
-                            ForEach(Array(doc.rows.enumerated()), id: \.offset) { rowIdx, row in
-                                HStack(spacing: 0) {
-                                    Button {
-                                        mutateTable { $0.removeRow(at: rowIdx) }
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 30, height: 28)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(L10n.format("memory.deleteRow.help", rowIdx + 1))
-
-                                    ForEach(Array(doc.headers.enumerated()), id: \.offset) { colIdx, header in
-                                        TextField("", text: Binding(
-                                            get: { tableDoc?.rows[safe: rowIdx]?[safe: colIdx] ?? (row[safe: colIdx] ?? "") },
-                                            set: { newVal in
-                                                mutateTable {
-                                                    if $0.rows.indices.contains(rowIdx),
-                                                       $0.rows[rowIdx].indices.contains(colIdx) {
-                                                        $0.rows[rowIdx][colIdx] = newVal
-                                                    }
-                                                }
-                                            }
-                                        ))
-                                        .textFieldStyle(.plain)
-                                        .font(.callout)
-                                        .focused($focusedCell, equals: CellCoord(row: rowIdx, col: colIdx))
-                                        .onSubmit {
-                                            moveFocusVertical(fromRow: rowIdx, col: colIdx)
-                                        }
-                                        .onKeyPress(.tab) {
-                                            let backwards = NSEvent.modifierFlags.contains(.shift)
-                                            moveFocusHorizontal(fromRow: rowIdx, col: colIdx, backwards: backwards)
-                                            return .handled
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
-                                        .frame(width: columnWidth(for: header), alignment: .leading)
-                                        .background(Color(nsColor: .textBackgroundColor))
-                                        .overlay(Rectangle().stroke(Color.secondary.opacity(0.15), lineWidth: 0.5))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
-            }
-        }
-    }
-
-    private var footerToolbar: some View {
-        HStack(spacing: 10) {
-            Button(L10n.string("memory.saveChart")) {
-                syncTableToMarkdownIfNeeded()
-                _ = ws.saveMemory()
-            }
-            .buttonStyle(.borderedProminent)
-
-            Button {
-                syncTableToMarkdownIfNeeded()
-                Task { await ws.proposeMemoryUpdate() }
-            } label: {
-                Label(L10n.string("memory.proposeUpdate"), systemImage: "sparkles")
-            }
-            .buttonStyle(.bordered)
-            .disabled(ws.memoryBusy || ws.currentChapter == nil)
-
-            ModelSelectorButton(task: .memory, includeMaxTokens: false)
+            Spacer()
 
             if ws.memoryBusy {
-                ProgressView().controlSize(.small)
+                ProgressView()
+                    .controlSize(.small)
                 Text(L10n.string("memory.analyzingChapter"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Spacer()
+            Button {
+                Task { await ws.proposeMemoryUpdate() }
+            } label: {
+                Label(L10n.string("memory.proposeUpdate"), systemImage: "sparkles")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(ws.memoryBusy || ws.currentChapter == nil)
 
-            Text(ws.memorySaveStatus.label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            ModelSelectorButton(task: .memory, includeMaxTokens: false)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+    }
+
+    private func tableGridView(doc: MemoryTableDocument) -> some View {
+        ScrollView([.horizontal, .vertical]) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Header row
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: 32, height: 30)
+                    ForEach(Array(doc.headers.enumerated()), id: \.offset) { colIdx, header in
+                        HStack(spacing: 4) {
+                            TextField(L10n.string("memory.columnPlaceholder"), text: Binding(
+                                get: { tableDoc?.headers[safe: colIdx] ?? header },
+                                set: { newVal in
+                                    mutateTable {
+                                        if $0.headers.indices.contains(colIdx) {
+                                            $0.headers[colIdx] = newVal
+                                        }
+                                    }
+                                }
+                            ))
+                            .textFieldStyle(.plain)
+                            .font(.caption.weight(.bold))
+
+                            if doc.headers.count > 1 {
+                                Button {
+                                    mutateTable { $0.removeColumn(at: colIdx) }
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(L10n.format("memory.removeColumn.help", header))
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .frame(width: columnWidth(for: header), alignment: .leading)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                        .overlay(Rectangle().stroke(Color.secondary.opacity(0.18), lineWidth: 0.5))
+                    }
+                }
+
+                if doc.rows.isEmpty {
+                    Text(L10n.string("memory.noRows"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(16)
+                } else {
+                    ForEach(Array(doc.rows.enumerated()), id: \.offset) { rowIdx, row in
+                        HStack(spacing: 0) {
+                            Button {
+                                mutateTable { $0.removeRow(at: rowIdx) }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 32, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.format("memory.deleteRow.help", rowIdx + 1))
+
+                            ForEach(Array(doc.headers.enumerated()), id: \.offset) { colIdx, header in
+                                TextField("", text: Binding(
+                                    get: { tableDoc?.rows[safe: rowIdx]?[safe: colIdx] ?? (row[safe: colIdx] ?? "") },
+                                    set: { newVal in
+                                        mutateTable {
+                                            if $0.rows.indices.contains(rowIdx),
+                                               $0.rows[rowIdx].indices.contains(colIdx) {
+                                                $0.rows[rowIdx][colIdx] = newVal
+                                            }
+                                        }
+                                    }
+                                ))
+                                .textFieldStyle(.plain)
+                                .font(.callout)
+                                .focused($focusedCell, equals: CellCoord(row: rowIdx, col: colIdx))
+                                .onSubmit {
+                                    moveFocusVertical(fromRow: rowIdx, col: colIdx)
+                                }
+                                .onKeyPress(.tab) {
+                                    let backwards = NSEvent.modifierFlags.contains(.shift)
+                                    moveFocusHorizontal(fromRow: rowIdx, col: colIdx, backwards: backwards)
+                                    return .handled
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(width: columnWidth(for: header), alignment: .leading)
+                                .background(Color(nsColor: .textBackgroundColor))
+                                .overlay(Rectangle().stroke(Color.secondary.opacity(0.15), lineWidth: 0.5))
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .textBackgroundColor))
     }
 
     // MARK: - Reviewed Proposal View
 
     private func proposalReviewView(_ proposal: MemoryProposal) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Label(L10n.string("memory.reviewProposal"), systemImage: "doc.text.magnifyingglass")
                     .font(.headline)
@@ -318,6 +283,7 @@ struct MemoryEditor: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 8)
+                Spacer()
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
@@ -326,6 +292,7 @@ struct MemoryEditor: View {
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             DisclosureGroup(L10n.string("memory.inspectProposedMarkdown"), isExpanded: $showRawProposed) {
@@ -351,14 +318,15 @@ struct MemoryEditor: View {
 
                 Button {
                     ws.applyMemoryProposal()
-                    // Refresh parsed grid after applying AI proposal (§4.2 / §7).
-                    parseAndSelectInitialMode()
+                    syncFromAuxiliaryBody(ws.auxiliaryBody)
                 } label: {
                     Label(L10n.string("memory.applyProposal"), systemImage: "checkmark.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
             }
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func diffRowView(_ entry: MemoryDiffEntry) -> some View {
@@ -430,34 +398,18 @@ struct MemoryEditor: View {
 
     // MARK: - Helpers
 
-    private func parseAndSelectInitialMode() {
-        switch MemoryTableParser.parse(ws.memoryBody) {
+    private func syncFromAuxiliaryBody(_ markdown: String) {
+        switch MemoryTableParser.parse(markdown) {
         case .success(let doc):
             tableDoc = doc
-            fallbackNotice = nil
-            mode = .table
+            lastSerializedFromTable = markdown
+            ws.memoryTableFallbackNotice = nil
         case .failure(let err):
             tableDoc = nil
-            fallbackNotice = err.localizedDescription
-            mode = .markdown
-        }
-    }
-
-    private func switchMode(to newMode: Mode) {
-        if newMode == .markdown {
-            syncTableToMarkdownIfNeeded()
-            fallbackNotice = nil
-            mode = .markdown
-        } else {
-            switch MemoryTableParser.parse(ws.memoryBody) {
-            case .success(let doc):
-                tableDoc = doc
-                fallbackNotice = nil
-                mode = .table
-            case .failure(let err):
-                tableDoc = nil
-                fallbackNotice = err.localizedDescription
-                mode = .markdown
+            lastSerializedFromTable = ""
+            ws.memoryTableFallbackNotice = err.localizedDescription
+            if ws.memoryViewMode == .table {
+                ws.memoryViewMode = .markdown
             }
         }
     }
@@ -466,13 +418,10 @@ struct MemoryEditor: View {
         guard var doc = tableDoc else { return }
         block(&doc)
         tableDoc = doc
-        ws.memoryBody = doc.serialize()
-    }
-
-    private func syncTableToMarkdownIfNeeded() {
-        if mode == .table, let doc = tableDoc {
-            ws.memoryBody = doc.serialize()
-        }
+        let serialized = doc.serialize()
+        lastSerializedFromTable = serialized
+        ws.auxiliaryBody = serialized
+        ws.memoryBody = serialized
     }
 
     private func commitAddColumn() {

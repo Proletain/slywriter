@@ -14,6 +14,20 @@ enum ProjectArea: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
+        case .chapters: return L10n.string("area.chapters.title")
+        case .notes: return L10n.string("area.notes.title")
+        case .inspiration: return L10n.string("area.inspiration.title")
+        case .worldbook: return L10n.string("area.worldbook.title")
+        case .memory: return L10n.string("area.memory.title")
+        case .prompts: return L10n.string("area.prompts.title")
+        case .scene: return L10n.string("area.scene.title")
+        case .style: return L10n.string("area.style.title")
+        }
+    }
+
+    /// Canonical English area name for AI prompt templates (never localized).
+    var canonicalTitle: String {
+        switch self {
         case .chapters: return "Chapters"
         case .notes: return "Notes"
         case .inspiration: return "Inspiration"
@@ -27,14 +41,14 @@ enum ProjectArea: String, CaseIterable, Identifiable, Hashable {
 
     var roleDescription: String {
         switch self {
-        case .chapters: return "Active Manuscript"
-        case .notes: return "Ideas & Suggestions (never auto-edits chapters)"
-        case .inspiration: return "Deferred Continue Prose Bank"
-        case .worldbook: return "Keyword-Triggered Lore Entries"
-        case .memory: return "Authoritative Story-State Chart"
-        case .prompts: return "System & Action Prompt Templates"
-        case .scene: return "Pinned Per-Chapter Steering"
-        case .style: return "Voice & Prose Examples"
+        case .chapters: return L10n.string("area.chapters.role")
+        case .notes: return L10n.string("area.notes.role")
+        case .inspiration: return L10n.string("area.inspiration.role")
+        case .worldbook: return L10n.string("area.worldbook.role")
+        case .memory: return L10n.string("area.memory.role")
+        case .prompts: return L10n.string("area.prompts.role")
+        case .scene: return L10n.string("area.scene.role")
+        case .style: return L10n.string("area.style.role")
         }
     }
 

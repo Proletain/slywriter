@@ -2,7 +2,6 @@
 "common.ok" = "好";
 "common.cancel" = "取消";
 "common.close" = "关闭";
-"common.done" = "完成";
 "common.add" = "添加";
 "common.clear" = "清空";
 "common.copy" = "复制";
@@ -154,7 +153,6 @@
 /* 编辑器 */
 "editor.lineCol" = "第 %1$d 行，第 %2$d 列";
 "editor.backToChapter" = "返回章节";
-"editor.openMemoryTable" = "打开表格 / 差异编辑器…";
 "editor.createdChapter.feedback" = "已新建 %1$@";
 "editor.chapterBadge" = "章节";
 "editor.clickToRenameChapter" = "点击编辑章节名称";
@@ -268,8 +266,6 @@
 /* 记忆表 */
 "memory.mode.table" = "表格";
 "memory.mode.markdown" = "Markdown";
-"memory.title" = "故事记忆表";
-"memory.subtitle" = "`memory/chart.md` — 每次 AI 请求都会完整注入的权威故事状态。";
 "memory.view" = "视图";
 "memory.tableUnavailable" = "表格视图不可用：%1$@ 当前正在编辑原始 Markdown，仍会原样注入提示词。";
 "memory.addRow" = "添加行";
@@ -279,7 +275,6 @@
 "memory.removeColumn.help" = "删除列“%1$@”";
 "memory.noRows" = "暂无记录 — 点击上方“添加行”来记录剧情事实、角色或伏笔。";
 "memory.deleteRow.help" = "删除第 %1$d 行";
-"memory.saveChart" = "保存记忆表";
 "memory.proposeUpdate" = "根据当前章节生成更新建议";
 "memory.analyzingChapter" = "正在分析章节…";
 "memory.reviewProposal" = "审核 AI 记忆更新建议";
@@ -393,3 +388,21 @@
 "error.createChapter.detail" = "无法新建章节：%1$@";
 "error.saveBeforeTrash" = "移到废纸篓前无法保存未写入的修改。";
 "error.saveBeforeClose" = "关闭前无法保存你的修改。";
+
+/* 故事区域与记忆提示 */
+"area.chapters.title" = "章节";
+"area.chapters.role" = "正文手稿";
+"area.notes.title" = "笔记";
+"area.notes.role" = "灵感与建议（不会自动修改章节）";
+"area.inspiration.title" = "灵感";
+"area.inspiration.role" = "暂存续写文段库";
+"area.worldbook.title" = "世界书";
+"area.worldbook.role" = "按关键词触发的设定条目";
+"area.memory.title" = "记忆";
+"area.memory.role" = "权威故事状态表";
+"area.prompts.title" = "提示词";
+"area.prompts.role" = "系统与动作提示词模板";
+"area.scene.title" = "场景引导";
+"area.scene.role" = "固定分章引导";
+"area.style.title" = "文风";
+"area.style.role" = "文风与对白示例";

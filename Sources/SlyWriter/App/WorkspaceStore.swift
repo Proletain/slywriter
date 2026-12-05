@@ -131,6 +131,18 @@ struct PendingSwitchRequest: Identifiable, Equatable {
     let errorMessage: String
 }
 
+enum MemoryViewMode: String, CaseIterable, Identifiable {
+    case table
+    case markdown
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .table: return L10n.string("memory.mode.table")
+        case .markdown: return L10n.string("memory.mode.markdown")
+        }
+    }
+}
+
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published var project: NovelProject?
@@ -162,7 +174,8 @@ final class WorkspaceStore: ObservableObject {
     @Published var globalAlert: GlobalAlert?
 
     @Published var memoryBody = ""
-    @Published var memorySaveStatus: SaveStatus = .idle
+    @Published var memoryViewMode: MemoryViewMode = .table
+    @Published var memoryTableFallbackNotice: String?
     @Published var memoryProposal: MemoryProposal?
     @Published var memoryBusy = false
     @Published var memoryError: String?
@@ -205,7 +218,6 @@ final class WorkspaceStore: ObservableObject {
     @Published var auxiliaryUndoableEditSerial = 0
 
     @Published var openFolderSignal = 0
-    @Published var showMemorySheet = false
     @Published var showPromptPreview = false
     @Published var showImportSheet = false
     @Published var showRenameOpenNovelSheet = false
@@ -948,9 +960,6 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func selectAuxiliaryFile(_ item: ProjectFileItem, forceDiscard: Bool = false) {
-        if item.area == .memory && item.url.lastPathComponent == "chart.md" {
-            loadMemory()
-        }
         if activeDocument == .auxiliary(item) { return }
         if !forceDiscard && !flushAllPendingSaves() {
             if case .failed(let msg) = saveStatus {
@@ -959,6 +968,39 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         _ = loadAuxiliaryFile(item)
+    }
+
+    func openMemoryChart() {
+        guard let root else { return }
+        let chartURL = root.appendingPathComponent("memory/chart.md")
+        if !FileManager.default.fileExists(atPath: chartURL.path) {
+            let lang = project?.contentLanguage ?? AppLanguage.defaultContentLanguage()
+            let initial = StoryFileTemplates.template(for: .memory, contentLanguage: lang)
+            try? FileManager.default.createDirectory(at: chartURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? initial.write(to: chartURL, atomically: true, encoding: .utf8)
+            reloadAllIndices()
+        }
+        if let item = (areaFiles[.memory] ?? []).first(where: { $0.url.standardizedFileURL == chartURL.standardizedFileURL })
+            ?? (areaFiles[.memory] ?? []).first {
+            selectAuxiliaryFile(item)
+        }
+    }
+
+    func setMemoryViewMode(_ newMode: MemoryViewMode) {
+        switch newMode {
+        case .markdown:
+            memoryTableFallbackNotice = nil
+            memoryViewMode = .markdown
+        case .table:
+            switch MemoryTableParser.parse(auxiliaryBody) {
+            case .success:
+                memoryTableFallbackNotice = nil
+                memoryViewMode = .table
+            case .failure(let err):
+                memoryTableFallbackNotice = err.localizedDescription
+                memoryViewMode = .markdown
+            }
+        }
     }
 
     func returnToActiveChapter() {
@@ -1035,6 +1077,18 @@ final class WorkspaceStore: ObservableObject {
             auxiliaryBody = content
             auxiliaryDirty = false
             isLoadingDocument = false
+
+            if item.area == .memory && item.url.lastPathComponent == "chart.md" {
+                memoryBody = content
+                switch MemoryTableParser.parse(content) {
+                case .success:
+                    memoryViewMode = .table
+                    memoryTableFallbackNotice = nil
+                case .failure(let err):
+                    memoryViewMode = .markdown
+                    memoryTableFallbackNotice = err.localizedDescription
+                }
+            }
 
             let endOffset = (content as NSString).length
             auxiliaryCursorOffset = endOffset
@@ -1460,29 +1514,37 @@ final class WorkspaceStore: ObservableObject {
         guard let root else { return }
         let url = root.appendingPathComponent("memory/chart.md")
         memoryBody = (try? String(contentsOf: url, encoding: .utf8)) ?? ProjectBootstrap.DefaultFiles.defaultMemory
-        memorySaveStatus = .saved(Date())
     }
 
     @discardableResult
     func saveMemory() -> Bool {
         guard let root else { return false }
         let url = root.appendingPathComponent("memory/chart.md")
-        memorySaveStatus = .saving
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try memoryBody.write(to: url, atomically: true, encoding: .utf8)
-            memorySaveStatus = .saved(Date())
-            if currentAuxiliary?.url == url {
+            if let aux = currentAuxiliary,
+               aux.url.standardizedFileURL == url.standardizedFileURL {
                 isLoadingDocument = true
                 auxiliaryBody = memoryBody
                 auxiliaryDirty = false
                 isLoadingDocument = false
+                auxiliaryUndoableEditSerial += 1
+                if case .success = MemoryTableParser.parse(memoryBody) {
+                    memoryTableFallbackNotice = nil
+                    memoryViewMode = .table
+                }
+                if activeDocument == .auxiliary(aux) {
+                    saveStatus = .saved(Date())
+                }
             }
             reloadAllIndices()
             showFeedback("Saved memory chart")
             return true
         } catch {
-            memorySaveStatus = .failed(error.localizedDescription)
+            if currentAuxiliary?.url.standardizedFileURL == url.standardizedFileURL && activeDocument?.isChapter == false {
+                saveStatus = .failed(error.localizedDescription)
+            }
             presentError("Save Memory Failed", error.localizedDescription)
             return false
         }
@@ -1490,6 +1552,17 @@ final class WorkspaceStore: ObservableObject {
 
     func proposeMemoryUpdate() async {
         guard let root else { return }
+        if let aux = currentAuxiliary,
+           aux.area == .memory,
+           aux.url.lastPathComponent == "chart.md" {
+            if auxiliaryDirty {
+                _ = saveAuxiliaryNow()
+            } else {
+                memoryBody = auxiliaryBody
+            }
+        } else {
+            loadMemory()
+        }
         let memoryProvider = ai.providerID(for: .memory)
         guard hasToken(for: memoryProvider) else {
             memoryError = "Add an API key for \(ProviderProfile.find(memoryProvider).label) in Settings (⌘,) first."
